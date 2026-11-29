@@ -27,6 +27,9 @@ swiftc -O -whole-module-optimization -swift-version 5 -target "${APP_ARCH}-apple
     -framework AppKit -framework Quartz -framework Security -framework FinderSync macos/Sources/*.swift macos/Shared/*.swift \
     -o "$APP_DIR/Contents/MacOS/HzipTool"
 python3 scripts/info.py "$APP_DIR/Contents/Info.plist"
+swiftc -O -whole-module-optimization -swift-version 5 -target "${APP_ARCH}-apple-macosx13.0" \
+    -framework AppKit macos/Shared/UpdateSupport.swift macos/Updater/main.swift \
+    -o "$APP_DIR/Contents/MacOS/HzipUpdater"
 swiftc -O -swift-version 5 macos/Sources/Support.swift scripts/Icon.swift -framework AppKit -framework Security -o build/icon-generator
 build/icon-generator "$PROJECT_DIR/build/AppIcon.iconset"
 iconutil -c icns build/AppIcon.iconset -o "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -42,6 +45,7 @@ cp build/AppIcon.iconset/icon_16x16@2x.png "$EXTENSION_DIR/Contents/Resources/Me
 codesign --force --sign - --entitlements macos/FinderExtension/Extension.entitlements "$EXTENSION_DIR"
 codesign --force --sign - "$APP_DIR/Contents/MacOS/7zz"
 codesign --force --sign - "$APP_DIR/Contents/MacOS/fastzip-core"
+codesign --force --sign - "$APP_DIR/Contents/MacOS/HzipUpdater"
 codesign --force --sign - "$APP_DIR"
 ./scripts/verify-app.sh "$APP_DIR"
 echo "已生成：$APP_DIR"

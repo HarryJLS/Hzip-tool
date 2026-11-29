@@ -17,13 +17,13 @@ withExtendedLifetime(delegate) {
         if CommandLine.arguments.contains("--preview-compact") { delegate.window.setContentSize(NSSize(width:970,height:730)); delegate.layout() }
         let folder = URL(fileURLWithPath:CommandLine.arguments[index+1])
         try! FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-        for page in ["compress","extract","archive","preferences","preferences-files","preferences-files-rules","preferences-performance","passwords","services","services-opening","services-details","about"] {
+        for page in ["compress","extract","archive","preferences","preferences-updates","preferences-files","preferences-files-rules","preferences-performance","passwords","services","services-opening","services-details","about"] {
             delegate.preferencePane = page.hasPrefix("preferences-files") ? 1 : (page == "preferences-performance" ? 2 : 0)
             delegate.navigate(page.hasPrefix("preferences") ? "preferences" : (page.hasPrefix("services") ? "services" : page))
             if page == "services-details" || page == "services-opening" {
                 delegate.scroll.contentView.scroll(to:NSPoint(x:0,y:page == "services-details" ? 670 : 380)); delegate.scroll.reflectScrolledClipView(delegate.scroll.contentView)
             }
-            if page == "preferences-files-rules" {
+            if page == "preferences-files-rules" || page == "preferences-updates" {
                 delegate.scroll.contentView.scroll(to:NSPoint(x:0,y:max(0,delegate.body.bounds.height-delegate.scroll.contentSize.height)))
                 delegate.scroll.reflectScrolledClipView(delegate.scroll.contentView)
             }

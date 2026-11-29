@@ -9,7 +9,8 @@ extension AppDelegate {
             "openAfterCompression":open,"openAfterExtraction":open,
             "rememberPasswords":false,"autoFill":true,"appendDate":false,
             "doubleClickExtract":false,"customExcludes":"","keepAlive":false,
-            "showSetupAtLaunch":true,"permissionHelp":true,"completionPrompt":false,"completionSound":false])
+            "showSetupAtLaunch":true,"permissionHelp":true,"completionPrompt":false,"completionSound":false,
+            "checkUpdatesAutomatically":true,"installUpdatesAutomatically":false])
     }
     func shouldNotifyCompletion(action: String, result: CoreResult) -> Bool {
         result.error == nil && ["compress","extract"].contains(action)
@@ -75,6 +76,9 @@ extension AppDelegate {
             self?.defaults.set(toggle?.state == .on,forKey:key)
             self?.statusLabel.stringValue = "已保存 · "+name
             self?.preferenceSaveLabel?.stringValue = "✓  已保存"
+            if key == "checkUpdatesAutomatically", toggle?.state == .on, self?.isSelfTesting == false {
+                self?.updater.check()
+            }
         }
         row.toggle = toggle; row.addSubview(toggle)
         if separator {
@@ -99,7 +103,8 @@ extension AppDelegate {
         let completion = addCard(y:420,height:144)
         settingRow("压缩 / 解压成功后显示完成提示",detail:"关闭后，仍可在窗口底部和任务记录中查看结果。",key:"completionPrompt",y:0,in:completion,rowHeight:72)
         settingRow("任务完成后播放提示音",detail:"只在压缩或解压成功时播放。",key:"completionSound",y:72,in:completion,separator:false,rowHeight:72)
-        body.frame.size.height = max(scroll.contentSize.height,588)
+        addUpdateSettings(y:588)
+        body.frame.size.height = max(scroll.contentSize.height,890)
     }
 
     func showFilePreferences() {

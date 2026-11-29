@@ -72,6 +72,10 @@ jobs:
           build/finder-request-test
       - name: Test AppKit integration
         run: '"build/Hzip-tool.app/Contents/MacOS/HzipTool" --self-test'
+      - name: Test updater validation and rollback
+        run: |
+          swiftc -O -swift-version 5 macos/Shared/UpdateSupport.swift scripts/UpdateTest.swift -o build/update-test
+          build/update-test build/Hzip-tool.app
       - name: Package and verify DMG / ZIP
         run: ./scripts/package.sh
       - name: Upload installation packages
@@ -115,6 +119,7 @@ jobs:
           - 当前为 ad-hoc 签名版本，尚未进行 Developer ID 签名和公证。若首次打开被系统阻止，请先尝试启动，再到「系统设置 → 隐私与安全性 → 仍要打开」。
           - Finder 右键菜单需在应用的「权限与右键菜单」页面按引导开启。
           - 安装细节和文件权限说明见仓库 README。SHA256SUMS.txt 可用于校验安装包。
+          - 应用内「软件更新」可检查正式 GitHub Release；开启「自动安装更新」后会在任务结束时下载安装并重启。
 
           安装包由 GitHub Actions 在两种架构上分别构建，并通过 Rust、压缩往返、Finder 请求和 AppKit 集成测试。
           EOF

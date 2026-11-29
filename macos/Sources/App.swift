@@ -28,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     let ambient = AmbientView(), footer = GlassView(material:.headerView)
     var preferenceSaveLabel: NSTextField?
     var preferenceTabs: NSView?
+    let updater = AppUpdater()
+    var updateTimer: Timer?, updateCheckTimer: Timer?
+    weak var updateStatusLabel: NSTextField?
+    weak var updateCheckButton: ActionButton?, updateActionButton: ActionButton?
     var setupPanel: NSPanel?
     var accessPanel: NSPanel?
     var accessRecovery: FileAccessRecovery?
@@ -105,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         if shouldShowSetup {
             DispatchQueue.main.async { [weak self] in self?.showSetup() }
         }
+        startUpdateChecks()
     }
 
     func layout() {
@@ -158,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
         appMenu.addItem(withTitle:"关于 Hzip-tool",action:#selector(showAbout),keyEquivalent:"").target = self
+        appMenu.addItem(withTitle:"检查更新…",action:#selector(checkForUpdates),keyEquivalent:"").target = self
         appMenu.addItem(withTitle:"设置…",action:#selector(showPreferences),keyEquivalent:",").target = self
         appMenu.addItem(withTitle:"首次使用引导…",action:#selector(showSetup),keyEquivalent:"").target = self
         let services = NSMenuItem(title:"服务",action:nil,keyEquivalent:""); services.submenu = NSMenu(); appMenu.addItem(services); NSApp.servicesMenu = services.submenu
@@ -678,7 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         let c = addCard(y:8,height:320)
         let logo = NSImageView(frame:NSRect(x:28,y:28,width:72,height:72)); logo.image = makeLogo(size:256); c.addSubview(logo)
         c.addSubview(label("Hzip-tool",NSRect(x:123,y:38,width:420,height:35),size:27,weight:.semibold))
-        c.addSubview(label("0.1.0 · macOS 原生应用",NSRect(x:124,y:81,width:460,height:20),size:12,color:muted))
+        c.addSubview(label(AvailableUpdate.currentVersion+" · macOS 原生应用",NSRect(x:124,y:81,width:460,height:20),size:12,color:muted))
         for (i,text) in ["ZIP / 7Z 压缩与多格式解压","加密、分卷、固实压缩和快速打包","文件列表、空格预览与密码本","本地处理，默认单线程轻量模式"].enumerated() {
             c.addSubview(label(text,NSRect(x:30,y:143+CGFloat(i)*35,width:c.bounds.width-60,height:24),size:14))
         }
@@ -687,6 +693,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         engine.addSubview(label("7-Zip © Igor Pavlov，使用 LGPL / BSD 及 unRAR 授权条款。",NSRect(x:20,y:61,width:engine.bounds.width-40,height:22),size:12,color:muted))
         action("查看第三方许可",x:30,y:502,w:156) { NSWorkspace.shared.open(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Third-Party-Notices.txt")) }
         body.addSubview(label("参考 FastZip 的功能与布局，采用独立代码与图标实现。",NSRect(x:32,y:571,width:width-64,height:23),size:12,color:muted))
+        addUpdateSettings(y:616)
+        body.frame.size.height = max(scroll.contentSize.height,920)
     }
 
     func application(_ sender: NSApplication, open urls: [URL]) {
@@ -704,6 +712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { window.makeKeyAndOrderFront(nil); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        updateTimer?.invalidate(); updateCheckTimer?.invalidate()
+        if case .installing = updater.state {} else { updater.cancel() }
         if runner.busy { runner.cancel() }
         for url in previewDirectories { try? FileManager.default.removeItem(at:url) }
         return .terminateNow

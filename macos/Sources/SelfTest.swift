@@ -16,6 +16,13 @@ extension AppDelegate {
     /// Runs real button handlers and worker callbacks against disposable files.
     func runSelfTest() {
         isSelfTesting = true
+        Task { @MainActor in
+            do { try await self.runUpdateSelfTests(); await self.runArchiveSelfTest() }
+            catch { failSelfTest(error.localizedDescription) }
+        }
+    }
+    @MainActor private func runArchiveSelfTest() async {
+        isSelfTesting = true
         let suite = "FastZip-self-test-"+UUID().uuidString
         settings = UserDefaults(suiteName:suite)!
         settings.setPersistentDomain(["threads":1,"ignoreMetadata":true,"openAfter":false,"customExcludes":"*.tmp","appendDate":true,"autoFill":false,"rememberPasswords":false,"keepAlive":false],forName:suite)
@@ -71,7 +78,7 @@ extension AppDelegate {
         suppress.performClick(nil); requireSelfTest(!needsSetup && !defaults.bool(forKey:"showSetupAtLaunch"))
         suppress.performClick(nil); requireSelfTest(needsSetup)
         dismissSetup(markSeen:false)
-        RunLoop.current.run(until:Date(timeIntervalSinceNow:0.05))
+        try? await Task.sleep(nanoseconds:50_000_000)
         requireSelfTest(!defaults.bool(forKey:"hasSeenSetup") && needsSetup)
         showSetup(); requireSelfTest(setupPanel != nil)
         completeSetup(); requireSelfTest(defaults.bool(forKey:"hasSeenSetup"))
@@ -156,7 +163,7 @@ extension AppDelegate {
         try! FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:denied.path)
         requireSelfTest(checkRecoveryAccess())
         accessRetryButton!.performClick(nil)
-        RunLoop.current.run(until:Date(timeIntervalSinceNow:0.05))
+        try? await Task.sleep(nanoseconds:50_000_000)
         requireSelfTest(recoveredTasks == 1 && accessPanel == nil && accessRecovery == nil)
         settingsOpener = nil
         try! FileManager.default.removeItem(at:denied)

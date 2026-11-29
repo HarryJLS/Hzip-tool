@@ -22,7 +22,7 @@
 1. **DMG 安装**：双击下载的 `.dmg`，在打开的窗口中把 `Hzip-tool.app` 拖到 `Applications` 文件夹。
 2. **ZIP 安装**：双击 `.zip` 解压，把得到的 `Hzip-tool.app` 拖到访达的「应用程序」文件夹。
 3. 打开「应用程序」中的 **Hzip-tool**。DMG 安装后可以推出磁盘映像。
-4. 更新时先退出 Hzip-tool，再把新版本拖入「应用程序」并确认替换。已有设置和钥匙串中的密码继续保留。
+4. 0.1.2 起可在应用内检查更新。手动更新时先退出 Hzip-tool，再把新版本拖入「应用程序」并确认替换。已有设置和钥匙串中的密码继续保留。
 
 ### 3. 首次打开被 macOS 阻止时
 
@@ -86,6 +86,16 @@ shasum -a 256 Hzip-tool-0.1.1-macOS-arm64.dmg
 7. 成功弹窗与提示音默认关闭；批量任务只在最后一个项目完成时提示一次。权限帮助可切换为简短错误提示，操作失败仍会显示错误。权限弹窗默认按钮直接打开文件访问设置；返回应用后检查本次任务涉及的位置，点击「继续原任务」才会重试。只读磁盘提示改选保存位置。
 8. 「性能与缓存」中调整线程数、后台运行并清理预览缓存。清理仅涉及本次运行生成的临时预览文件。标准、极限压缩模式的内存与 CPU 开销高于快速模式。
 
+## 应用内自动更新（0.1.2 起）
+
+在「通用设置 → 启动与提示 → 软件更新」或「关于 Hzip-tool」查看更新状态，也可从应用菜单选择「检查更新…」。默认每天自动检查一次 `HarryJLS/Hzip-tool` 的最新正式 GitHub Release；手动检查不受每天一次的限制。草稿、预发布和低于当前版本的发布不会触发安装。
+
+发现新版本后点击「下载并更新」，应用会下载对应 Apple Silicon / Intel 的 ZIP，检查文件大小、SHA-256、应用标识、版本、最低 macOS、程序架构和嵌套代码签名，再等待压缩、解压及当前弹窗结束后安装并重启。「自动安装更新」默认关闭；开启后配合「自动检查更新」即可自动完成上述流程。下载期间可取消更新；更新保留原有设置、任务记录和钥匙串密码。
+
+安装时先保留旧版，替换或启动失败会恢复旧版并显示错误。DMG 中运行、应用目录不可写、网络失败或校验不通过时不会替换应用，可从「GitHub 发布页」手动下载。更新只在应用运行期间检查，关闭窗口后是否持续运行由「性能与缓存 → 关闭窗口后保持后台运行」控制。
+
+发布时继续推送 `v数字.数字.数字` 标签；现有流水线会生成更新所需的 `Hzip-tool-版本-macOS-架构.zip` 和 `SHA256SUMS.txt`，无需额外服务器或令牌。推送 main、上传源码或创建没有安装包的 Release 都不会成为可安装的更新。
+
 ## GitHub Actions 自动构建与发布
 
 工作流文件：[`.github/workflows/build.yml`](.github/workflows/build.yml)。Apple Silicon 和 Intel 分别在对应架构的 macOS runner 上构建，测试通过后生成 DMG、ZIP 和 SHA-256 校验文件。
@@ -118,7 +128,7 @@ git push origin v0.1.2
 
 ## 从源码构建与验证
 
-需要 Xcode Command Line Tools、Rust 1.93.0 和 Python 3.9 及以上。完整 Xcode IDE 不是必需项。首次构建需要网络下载 Cargo 依赖；7-Zip 引擎已随项目提供，Intel 构建时会下载对应的官方引擎，应用运行无需网络。
+需要 Xcode Command Line Tools、Rust 1.93.0 和 Python 3.9 及以上。完整 Xcode IDE 不是必需项。首次构建需要网络下载 Cargo 依赖；7-Zip 引擎已随项目提供，Intel 构建时会下载对应的官方引擎，压缩与解压无需网络；更新检测与下载需要联网。
 
 先执行 `xcode-select --install` 安装命令行工具，从 [Rust 官方网站](https://www.rust-lang.org/tools/install) 安装 Rust，并确认 `python3 --version` 可用。然后运行：
 
@@ -137,7 +147,7 @@ open "build/Hzip-tool.app"
 ./scripts/package.sh
 ```
 
-安装包输出到 `build/releases/`，例如 `Hzip-tool-0.1.1-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
+安装包输出到 `build/releases/`，例如 `Hzip-tool-0.1.2-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
 
 完整验证命令：
 
@@ -147,11 +157,14 @@ python3 scripts/test_cli.py
 "build/Hzip-tool.app/Contents/MacOS/HzipTool" --self-test
 swiftc -O macos/Shared/FinderRequest.swift scripts/FinderRequestTest.swift -o build/finder-request-test
 build/finder-request-test
+swiftc -O -swift-version 5 macos/Shared/UpdateSupport.swift scripts/UpdateTest.swift -o build/update-test
+build/update-test build/Hzip-tool.app
 ./scripts/verify-app.sh
 ```
 
 - `scripts/test_cli.py`：32 项真实文件测试，包括 Deflate / Zstandard 往返、分卷、中文密码、时间戳、TAR / LZIP、预览、大文件进度、取消与不覆盖已有文件。
 - `FinderRequestTest.swift`：右键请求的中文、空格、特殊字符与换行文件名往返，拒绝无效请求，按单文件、多文件和压缩包显示菜单。
+- `UpdateTest.swift`：版本比较、架构选择、受信任下载地址、校验值、ZIP 路径与资源分支、真实应用签名、安装替换和失败回滚；`--self-test` 另覆盖更新检测、真实 ZIP 下载准备、空闲等待、设置开关、限频、HTTP / JSON 错误和取消。测试使用隔离 Release 响应与本机构建包，不向 GitHub 发布测试版本。
 - `--self-test`：AppKit 集成测试，覆盖设置链接的回退、权限弹窗的默认按钮、返回后检查、重试前权限撤销、引导的稍后设置与关闭提醒、设置迁移、压缩/解压独立设置、权限帮助开关、预览缓存清理，以及压缩、搜索、预览与解压。失败以明确错误和退出码结束，不触发 macOS 崩溃报告。
 - `--render-preview build/previews`：导出原生界面、首次引导与权限弹窗的实际渲染结果；可加 `--preview-appearance dark` / `light` 和 `--preview-compact` 验证深浅色及最小窗口。
 - `python3 scripts/benchmark.py`：可复现的 64 MiB 数据集性能采样。
@@ -174,7 +187,8 @@ build/finder-request-test
 core/src/                 Rust 任务协议、ZIP、7-Zip 调度、LZIP
 macos/Sources/            原生界面、进程通信、密码本、Finder 服务
 macos/FinderExtension/    带应用图标的直接右键菜单
-macos/Shared/             访达菜单命令与本地文件 URL 协议
+macos/Shared/             访达命令、更新版本与安装包验证、替换事务
+macos/Updater/            应用退出后执行安装、失败恢复与重新启动
 scripts/build.sh         构建 .app 并签名
 scripts/package.sh       生成 DMG、ZIP 和 SHA-256
 scripts/verify-app.sh    验证架构、版本、资源与签名

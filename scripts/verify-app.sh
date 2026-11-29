@@ -5,7 +5,7 @@ APP_DIR="${1:-$PROJECT_DIR/build/Hzip-tool.app}"
 EXPECTED_ARCH="${EXPECTED_ARCH:-$(uname -m)}"
 EXPECTED_VERSION="$(python3 "$PROJECT_DIR/scripts/version.py")"
 EXTENSION_DIR="$APP_DIR/Contents/PlugIns/Hzip Finder.appex"
-for BINARY in "$APP_DIR/Contents/MacOS/HzipTool" "$APP_DIR/Contents/MacOS/fastzip-core" "$APP_DIR/Contents/MacOS/7zz" "$EXTENSION_DIR/Contents/MacOS/HzipFinder"; do
+for BINARY in "$APP_DIR/Contents/MacOS/HzipTool" "$APP_DIR/Contents/MacOS/HzipUpdater" "$APP_DIR/Contents/MacOS/fastzip-core" "$APP_DIR/Contents/MacOS/7zz" "$EXTENSION_DIR/Contents/MacOS/HzipFinder"; do
     test -x "$BINARY"
     lipo "$BINARY" -verify_arch "$EXPECTED_ARCH"
 done
