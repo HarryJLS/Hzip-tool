@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     let root = LayoutView(), header = FlippedView(), scroll = NSScrollView(), body = FlippedView()
     let sidebar = GlassView(material:.sidebar,blending:.behindWindow)
     let backdrop = NSVisualEffectView()
+    let ambient = AmbientView(), footer = GlassView(material:.headerView)
+    var preferenceSaveLabel: NSTextField?
+    var preferenceTabs: NSView?
     var setupPanel: NSPanel?
     var accessPanel: NSPanel?
     var accessRecovery: FileAccessRecovery?
@@ -72,10 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         window.isReleasedWhenClosed = false; window.center(); window.contentView = root
         backdrop.material = .underWindowBackground; backdrop.blendingMode = .behindWindow
         backdrop.state = .followsWindowActiveState; root.addSubview(backdrop)
-        root.addSubview(sidebar); root.addSubview(header); root.addSubview(scroll)
+        root.addSubview(ambient); root.addSubview(sidebar); root.addSubview(header); root.addSubview(scroll); root.addSubview(footer)
+        footer.effect.alphaValue = 0.65
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(accessibilityDisplayChanged),
+            name:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil)
         root.registerForDraggedTypes([.fileURL])
         root.onFiles = { [weak self] urls in self?.acceptFiles(urls,forceCompress:self?.page == "compress") }
         scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.documentView = body
+        scroll.scrollerStyle = .overlay
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top:0,left:0,bottom:12,right:0)
         heading = label("",NSRect(x:30,y:31,width:480,height:32),size:25,weight:.semibold)
         subtitle = label("",NSRect(x:31,y:69,width:650,height:20),size:12,color:muted)
         header.addSubview(heading); header.addSubview(subtitle)
@@ -100,16 +109,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
 
     func layout() {
         let w = root.bounds.width, h = root.bounds.height
-        backdrop.frame = root.bounds
+        backdrop.frame = root.bounds; ambient.frame = root.bounds
         sidebar.frame = NSRect(x:0,y:0,width:212,height:h)
-        header.frame = NSRect(x:212,y:0,width:w-212,height:104)
-        scroll.frame = NSRect(x:212,y:104,width:w-212,height:h-154)
+        let headerHeight: CGFloat = page == "preferences" ? 168 : 104
+        header.frame = NSRect(x:212,y:0,width:w-212,height:headerHeight)
+        scroll.frame = NSRect(x:212,y:headerHeight,width:w-212,height:h-headerHeight-50)
+        footer.frame = NSRect(x:212,y:h-50,width:w-212,height:50)
         body.frame.size.width = scroll.contentSize.width
+        heading?.frame.size.width = w-292
+        subtitle?.frame.size.width = w-292
+        preferenceSaveLabel?.frame.origin.x = w-212-152
         statusLabel?.frame.origin.y = h-32
         progressBar?.frame = NSRect(x:245,y:h-11,width:w-375,height:4)
         cancelButton?.frame.origin = NSPoint(x:w-112,y:h-39)
         if startButton?.superview == root { startButton?.frame.origin = NSPoint(x:w-180,y:h-43) }
         navigation["about"]?.frame.origin.y = h-76
+    }
+    @objc func accessibilityDisplayChanged() {
+        func invalidate(_ view: NSView) {
+            view.needsDisplay = true; view.subviews.forEach(invalidate)
+        }
+        invalidate(root)
     }
 
     func buildSidebar() {
@@ -163,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     func render() {
         startButton?.removeFromSuperview()
         body.subviews.forEach { $0.removeFromSuperview() }
+        preferenceSaveLabel?.removeFromSuperview(); preferenceSaveLabel = nil
+        preferenceTabs?.removeFromSuperview(); preferenceTabs = nil
+        layout()
         body.frame.size.height = 630
         inputTable = nil; archiveTable = nil; search = nil; startButton = nil
         outputField = nil; passwordField = nil; splitField = nil; archiveStatus = nil; summary = nil
@@ -424,6 +447,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         }
     }
     func controlTextDidChange(_ obj: Notification) {
+        if let input = obj.object as? NSTextField, input.identifier?.rawValue == "customExcludes" {
+            let saved = input.stringValue == (defaults.string(forKey:"customExcludes") ?? "")
+            preferenceSaveLabel?.stringValue = saved ? "开关即时保存" : "规则待保存"
+            statusLabel.stringValue = saved ? "排除规则与已保存内容一致" : "排除规则尚未保存 · 按回车或点击「保存规则」"
+            return
+        }
         guard let field = obj.object as? NSSearchField, field == search else { return }
         let query = field.stringValue
         visibleEntries = query.isEmpty ? entries : entries.filter { $0.path.localizedCaseInsensitiveContains(query) }

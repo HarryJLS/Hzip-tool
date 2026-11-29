@@ -30,36 +30,53 @@ extension AppDelegate {
     }
 
     func showPreferencesPage() {
-        title("通用设置","选择需要调整的设置。开关即时保存，下次任务生效。")
-        let tabs = NSSegmentedControl(labels:["启动与提示","文件与预览","性能与缓存"],trackingMode:.selectOne,target:self,action:#selector(preferencePaneChanged(_:)))
-        tabs.frame = NSRect(x:30,y:8,width:420,height:32); tabs.selectedSegment = preferencePane
-        tabs.identifier = NSUserInterfaceItemIdentifier("preferencePane"); body.addSubview(tabs)
+        title("通用设置","按你的习惯，调整文件处理与任务提醒。")
+        let saved = label("✓  修改即时保存",NSRect(x:header.bounds.width-152,y:42,width:122,height:22),size:11,weight:.medium,color:savedInk)
+        saved.alignment = .right; saved.autoresizingMask = [.minXMargin]
+        header.addSubview(saved); preferenceSaveLabel = saved
+        let tabs = card(NSRect(x:30,y:112,width:width-60,height:48))
+        header.addSubview(tabs); preferenceTabs = tabs
+        tabs.identifier = NSUserInterfaceItemIdentifier("preferencePane")
+        let stack = NSStackView(frame:tabs.bounds.insetBy(dx:6,dy:6))
+        stack.orientation = .horizontal; stack.distribution = .fillEqually; stack.spacing = 6
+        stack.autoresizingMask = [.width,.height]; tabs.addSubview(stack)
+        for (index,item) in [("启动与提示","bell"),("文件与预览","folder"),("性能与缓存","cpu")].enumerated() {
+            let button = PreferenceTabButton(item.0,icon:item.1,selected:preferencePane == index)
+            button.heightAnchor.constraint(equalToConstant:36).isActive = true
+            button.handler = { [weak self] in
+                self?.preferencePane = index; self?.navigate("preferences")
+            }
+            stack.addArrangedSubview(button)
+        }
         switch preferencePane {
         case 1: showFilePreferences()
         case 2: showPerformancePreferences()
         default: showPromptPreferences()
         }
-    }
-    @objc func preferencePaneChanged(_ sender: NSSegmentedControl) {
-        preferencePane = sender.selectedSegment
-        navigate("preferences")
+        // Keep category navigation visible while the settings below it scroll.
+        body.subviews.forEach { $0.frame.origin.y -= 64 }
+        body.frame.size.height = max(scroll.contentSize.height,body.frame.height-64)
     }
     func settingsSection(_ text: String, icon: String, y: CGFloat) {
         body.addSubview(IconTile(icon,frame:NSRect(x:30,y:y,width:28,height:28)))
         body.addSubview(label(text,NSRect(x:70,y:y+2,width:width-100,height:25),size:14,weight:.semibold))
     }
     @discardableResult func settingRow(_ name: String, detail: String, key: String, y: CGFloat, in view: NSView, separator: Bool = true, rowHeight: CGFloat = 76) -> ActionToggle {
-        let title = label(name,NSRect(x:20,y:y+14,width:view.bounds.width-106,height:23),weight:.medium)
-        title.autoresizingMask = [.width]; view.addSubview(title)
-        let hint = label(detail,NSRect(x:20,y:y+40,width:view.bounds.width-106,height:20),size:12,color:muted)
-        hint.autoresizingMask = [.width]; hint.toolTip = detail; view.addSubview(hint)
-        let toggle = ActionToggle(key:key,on:defaults.bool(forKey:key),frame:NSRect(x:view.bounds.width-69,y:y+23,width:49,height:26))
+        let row = SettingRowView(frame:NSRect(x:0,y:y,width:view.bounds.width,height:rowHeight))
+        row.autoresizingMask = [.width]; row.toolTip = detail; view.addSubview(row)
+        let title = label(name,NSRect(x:20,y:12,width:view.bounds.width-112,height:23),weight:.medium)
+        title.autoresizingMask = [.width]; row.addSubview(title)
+        let hint = label(detail,NSRect(x:20,y:37,width:view.bounds.width-112,height:rowHeight-42),size:12,color:muted)
+        hint.maximumNumberOfLines = 2; hint.lineBreakMode = .byWordWrapping
+        hint.autoresizingMask = [.width]; hint.toolTip = detail; row.addSubview(hint)
+        let toggle = ActionToggle(key:key,on:defaults.bool(forKey:key),frame:NSRect(x:view.bounds.width-69,y:(rowHeight-26)/2,width:49,height:26))
         toggle.autoresizingMask = [.minXMargin]; toggle.setAccessibilityLabel(name); toggle.setAccessibilityHelp(detail)
         toggle.handler = { [weak self,weak toggle] in
             self?.defaults.set(toggle?.state == .on,forKey:key)
             self?.statusLabel.stringValue = "已保存 · "+name
+            self?.preferenceSaveLabel?.stringValue = "✓  已保存"
         }
-        view.addSubview(toggle)
+        row.toggle = toggle; row.addSubview(toggle)
         if separator {
             let line = NSBox(frame:NSRect(x:20,y:y+rowHeight-1,width:view.bounds.width-40,height:1)); line.boxType = .separator
             line.autoresizingMask = [.width]; view.addSubview(line)
@@ -68,21 +85,21 @@ extension AppDelegate {
     }
 
     func showPromptPreferences() {
-        let quick = addCard(y:64,height:102)
-        quick.addSubview(IconTile("lock.open",frame:NSRect(x:20,y:24,width:38,height:38),tint:.systemBlue))
-        quick.addSubview(label("权限快速设置",NSRect(x:72,y:20,width:quick.bounds.width-256,height:25),size:15,weight:.semibold))
-        quick.addSubview(label("启用 Finder 服务，并允许访问所需文件。",NSRect(x:72,y:54,width:quick.bounds.width-256,height:22),size:12,color:muted))
-        let setup = action("开始设置",x:quick.bounds.width-150,y:33,w:130,primary:true,in:quick) { [weak self] in self?.showSetup() }
+        let quick = addCard(y:72,height:88)
+        quick.addSubview(IconTile("lock.open",frame:NSRect(x:20,y:24,width:40,height:40),tint:.systemTeal))
+        quick.addSubview(label("权限快速设置",NSRect(x:76,y:18,width:quick.bounds.width-256,height:25),size:15,weight:.semibold))
+        quick.addSubview(label("启用 Finder 右键菜单，按需授权文件访问。",NSRect(x:76,y:48,width:quick.bounds.width-256,height:22),size:12,color:muted))
+        let setup = action("开始设置",x:quick.bounds.width-150,y:27,w:130,primary:true,in:quick) { [weak self] in self?.showSetup() }
         setup.autoresizingMask = [.minXMargin]
-        settingsSection("启动与权限提示",icon:"bell",y:190)
-        let prompts = addCard(y:230,height:152)
-        settingRow("首次使用时自动显示引导",detail:"完成引导后不再自动弹出；也可选择稍后设置。",key:"showSetupAtLaunch",y:0,in:prompts)
-        settingRow("无法访问文件时显示权限帮助",detail:"直接前往权限设置，返回后检查访问并继续原任务。",key:"permissionHelp",y:76,in:prompts,separator:false)
-        settingsSection("完成任务时",icon:"checkmark.circle",y:406)
-        let completion = addCard(y:446,height:152)
-        settingRow("压缩 / 解压成功后弹出完成提示",detail:"默认关闭；结果会显示在窗口底部和任务记录中。",key:"completionPrompt",y:0,in:completion)
-        settingRow("任务完成后播放提示音",detail:"压缩或解压成功时播放，浏览与预览保持安静。",key:"completionSound",y:76,in:completion,separator:false)
-        body.frame.size.height = max(scroll.contentSize.height,622)
+        settingsSection("启动与权限提示",icon:"bell",y:182)
+        let prompts = addCard(y:218,height:144)
+        settingRow("首次使用时显示引导",detail:"完成引导后不再自动显示，也可以稍后设置。",key:"showSetupAtLaunch",y:0,in:prompts,rowHeight:72)
+        settingRow("无法访问文件时显示权限帮助",detail:"前往系统设置授权，返回后继续原任务。",key:"permissionHelp",y:72,in:prompts,separator:false,rowHeight:72)
+        settingsSection("完成任务时",icon:"checkmark.circle",y:384)
+        let completion = addCard(y:420,height:144)
+        settingRow("压缩 / 解压成功后显示完成提示",detail:"关闭后，仍可在窗口底部和任务记录中查看结果。",key:"completionPrompt",y:0,in:completion,rowHeight:72)
+        settingRow("任务完成后播放提示音",detail:"只在压缩或解压成功时播放。",key:"completionSound",y:72,in:completion,separator:false,rowHeight:72)
+        body.frame.size.height = max(scroll.contentSize.height,588)
     }
 
     func showFilePreferences() {
@@ -106,15 +123,21 @@ extension AppDelegate {
         excludes.addSubview(label("用逗号分隔，支持 * 通配符，例如：*.tmp, *.log, node_modules",NSRect(x:20,y:16,width:excludes.bounds.width-40,height:22),size:12,color:muted))
         let input = field(defaults.string(forKey:"customExcludes") ?? "",NSRect(x:20,y:57,width:excludes.bounds.width-136,height:28),placeholder:"*.tmp, *.log")
         input.autoresizingMask = [.width]; input.setAccessibilityLabel("自定义排除规则"); excludes.addSubview(input)
+        input.identifier = NSUserInterfaceItemIdentifier("customExcludes"); input.delegate = self
         let save = action("保存规则",x:excludes.bounds.width-106,y:53,w:88,primary:true,in:excludes) { [weak self,weak input] in
             self?.defaults.set(input?.stringValue ?? "",forKey:"customExcludes"); self?.statusLabel.stringValue = "排除规则已保存"
+            self?.preferenceSaveLabel?.stringValue = "✓  已保存"
         }; save.autoresizingMask = [.minXMargin]
+        save.keyEquivalent = "\r"; input.target = save; input.action = #selector(ActionButton.performAction)
+        input.toolTip = "用逗号分隔规则；按回车或点击「保存规则」保存。"
+        preferenceSaveLabel?.stringValue = "开关即时保存"
         body.frame.size.height = max(scroll.contentSize.height,696)
     }
 
     @objc func archiveOpeningChanged(_ sender: NSPopUpButton) {
         defaults.set(sender.indexOfSelectedItem == 1,forKey:"doubleClickExtract")
         statusLabel.stringValue = "已保存 · 打开压缩包时"+(sender.indexOfSelectedItem == 1 ? "进入解压页面" : "浏览内容")
+        preferenceSaveLabel?.stringValue = "✓  已保存"
     }
 
     func showPerformancePreferences() {
@@ -125,6 +148,7 @@ extension AppDelegate {
         threads.addItems(withTitles:["1 · 轻量（默认）","2 · 均衡","4 · 更快","8 · 高性能"])
         threads.selectItem(at:[1,2,4,8].firstIndex(of:defaults.integer(forKey:"threads")) ?? 0)
         threads.autoresizingMask = [.minXMargin]; threads.target = self; threads.action = #selector(threadsChanged(_:)); perf.addSubview(threads)
+        threads.setAccessibilityLabel("7Z 工作线程上限")
         perf.addSubview(label("线程越多，CPU 与内存开销越高。压缩任务按顺序执行。",NSRect(x:20,y:59,width:perf.bounds.width-40,height:22),size:12,color:muted))
         perf.addSubview(label("ZIP 采用流式处理；7Z 根据压缩模式使用 4–32 MB 字典。",NSRect(x:20,y:88,width:perf.bounds.width-40,height:20),size:11,color:muted))
         settingsSection("后台运行",icon:"moon",y:244)
@@ -142,6 +166,7 @@ extension AppDelegate {
     }
     @objc func threadsChanged(_ sender: NSPopUpButton) {
         defaults.set([1,2,4,8][sender.indexOfSelectedItem],forKey:"threads"); statusLabel.stringValue = "线程设置已保存"
+        preferenceSaveLabel?.stringValue = "✓  已保存"
     }
     func previewCacheSize() -> UInt64 {
         previewDirectories.reduce(0) { total, folder in

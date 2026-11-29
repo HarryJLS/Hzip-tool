@@ -7,6 +7,9 @@ private func failSelfTest(_ message: String, file: StaticString = #filePath, lin
     fputs("AppKit self-test failed at \(file):\(line): \(message)\n",stderr)
     exit(1)
 }
+private func descendants(of view: NSView) -> [NSView] {
+    view.subviews.flatMap { [$0] + descendants(of:$0) }
+}
 
 extension AppDelegate {
     /// In-process AppKit integration test, independent of OS UI automation.
@@ -18,6 +21,30 @@ extension AppDelegate {
         settings.setPersistentDomain(["threads":1,"ignoreMetadata":true,"openAfter":false,"customExcludes":"*.tmp","appendDate":true,"autoFill":false,"rememberPasswords":false,"keepAlive":false],forName:suite)
         registerSettings()
         requireSelfTest(!defaults.bool(forKey:"openAfterCompression") && !defaults.bool(forKey:"openAfterExtraction"))
+        let originalSize = root.bounds.size, originalAppearance = window.appearance
+        for appearance in [NSAppearance.Name.aqua,.darkAqua] {
+            window.appearance = NSAppearance(named:appearance)
+            for size in [NSSize(width:970,height:730),NSSize(width:1060,height:790),NSSize(width:1280,height:860)] {
+                window.setContentSize(size); layout()
+                for pane in 0...2 {
+                    preferencePane = pane; navigate("preferences"); root.layoutSubtreeIfNeeded()
+                    let views = descendants(of:body)
+                    let tabs = descendants(of:header).compactMap { $0 as? PreferenceTabButton }
+                    requireSelfTest(tabs.count == 3 && tabs.filter { $0.state == .on }.count == 1)
+                    for control in views.compactMap({ $0 as? NSControl }) {
+                        requireSelfTest(control.frame.width > 0 && control.frame.height > 0)
+                        requireSelfTest(control.superview!.bounds.insetBy(dx:-1,dy:-1).contains(control.frame))
+                    }
+                    let rows = views.compactMap { $0 as? SettingRowView }
+                    for row in rows {
+                        let toggle = row.toggle!
+                        let point = row.convert(NSPoint(x:toggle.bounds.midX,y:toggle.bounds.midY),from:toggle)
+                        requireSelfTest(row.hitTest(row.convert(point,to:row.superview)) === toggle)
+                    }
+                }
+            }
+        }
+        window.appearance = originalAppearance; window.setContentSize(originalSize); layout(); preferencePane = 0
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("FastZip-UI-test-"+UUID().uuidString)
         let source = temp.appendingPathComponent("测试资料")
         let text = String(repeating:"FastZip 原生界面测试\n",count:10000)
@@ -62,23 +89,38 @@ extension AppDelegate {
         requireSelfTest(openedSettings[0].absoluteString.contains("Privacy_AllFiles"))
         returningFromSettings = false
         navigate("preferences")
-        let toggles = body.subviews.flatMap { $0.subviews }.compactMap { $0 as? ActionToggle }
+        descendants(of:header).compactMap { $0 as? PreferenceTabButton }.last!.performClick(nil)
+        requireSelfTest(preferencePane == 2)
+        descendants(of:header).compactMap { $0 as? PreferenceTabButton }.first!.performClick(nil)
+        requireSelfTest(preferencePane == 0)
+        let toggles = descendants(of:body).compactMap { $0 as? ActionToggle }
         let help = toggles.first { $0.identifier?.rawValue == "permissionHelp" }!
         help.performClick(nil); requireSelfTest(!defaults.bool(forKey:"permissionHelp"))
         help.performClick(nil); requireSelfTest(defaults.bool(forKey:"permissionHelp"))
+        let helpRow = help.superview as! SettingRowView
+        helpRow.mouseDown(with:NSEvent.mouseEvent(with:.leftMouseDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
+        requireSelfTest(!defaults.bool(forKey:"permissionHelp") && preferenceSaveLabel?.stringValue == "✓  已保存")
+        help.performClick(nil)
         let success = CoreResult(output:nil,entries:[],seconds:0,error:nil,kind:"result")
         requireSelfTest(shouldNotifyCompletion(action:"compress",result:success) && shouldNotifyCompletion(action:"extract",result:success))
         requireSelfTest(!shouldNotifyCompletion(action:"preview",result:success) && !shouldNotifyCompletion(action:"list",result:success))
         requireSelfTest(!shouldNotifyCompletion(action:"extract",result:CoreResult(output:nil,entries:[],seconds:0,error:"cancelled",kind:"cancelled")))
         preferencePane = 1; navigate("preferences")
-        let openCompression = body.subviews.flatMap { $0.subviews }.compactMap { $0 as? ActionToggle }.first { $0.identifier?.rawValue == "openAfterCompression" }!
+        let ruleInput = descendants(of:body).compactMap { $0 as? NSTextField }.first { $0.isEditable }!
+        ruleInput.stringValue = "*.log, node_modules"
+        controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:ruleInput))
+        requireSelfTest(preferenceSaveLabel?.stringValue == "规则待保存" && defaults.string(forKey:"customExcludes") == "*.tmp")
+        requireSelfTest(NSApp.sendAction(ruleInput.action!,to:ruleInput.target,from:ruleInput))
+        requireSelfTest(defaults.string(forKey:"customExcludes") == "*.log, node_modules")
+        defaults.set("*.tmp",forKey:"customExcludes")
+        let openCompression = descendants(of:body).compactMap { $0 as? ActionToggle }.first { $0.identifier?.rawValue == "openAfterCompression" }!
         openCompression.performClick(nil)
         requireSelfTest(defaults.bool(forKey:"openAfterCompression") && !defaults.bool(forKey:"openAfterExtraction"))
         navigate("compress"); requireSelfTest(openCheck!.state == .on)
         navigate("extract"); requireSelfTest(openCheck!.state == .off)
         defaults.set(false,forKey:"openAfterCompression")
         preferencePane = 2; navigate("preferences")
-        let background = body.subviews.flatMap { $0.subviews }.compactMap { $0 as? ActionToggle }.first { $0.identifier?.rawValue == "keepAlive" }!
+        let background = descendants(of:body).compactMap { $0 as? ActionToggle }.first { $0.identifier?.rawValue == "keepAlive" }!
         requireSelfTest(applicationShouldTerminateAfterLastWindowClosed(NSApp))
         background.performClick(nil)
         requireSelfTest(defaults.bool(forKey:"keepAlive") && !applicationShouldTerminateAfterLastWindowClosed(NSApp))
