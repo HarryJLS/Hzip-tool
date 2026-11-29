@@ -7,7 +7,7 @@ EXPECTED_VERSION="$(python3 "$PROJECT_DIR/scripts/version.py")"
 EXTENSION_DIR="$APP_DIR/Contents/PlugIns/Hzip Finder.appex"
 for BINARY in "$APP_DIR/Contents/MacOS/HzipTool" "$APP_DIR/Contents/MacOS/fastzip-core" "$APP_DIR/Contents/MacOS/7zz" "$EXTENSION_DIR/Contents/MacOS/HzipFinder"; do
     test -x "$BINARY"
-    lipo -verify_arch "$EXPECTED_ARCH" "$BINARY"
+    lipo "$BINARY" -verify_arch "$EXPECTED_ARCH"
 done
 for BUNDLE in "$APP_DIR" "$EXTENSION_DIR"; do
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BUNDLE/Contents/Info.plist")" = "$EXPECTED_VERSION"

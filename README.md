@@ -36,7 +36,7 @@
 
 ```sh
 cd ~/Downloads
-shasum -a 256 Hzip-tool-0.1.0-macOS-arm64.dmg
+shasum -a 256 Hzip-tool-0.1.1-macOS-arm64.dmg
 ```
 
 将输出与 `SHA256SUMS.txt` 中该文件的值比较。下载了全部四个安装包时，也可以运行 `shasum -a 256 -c SHA256SUMS.txt` 一次校验全部文件。
@@ -104,17 +104,17 @@ shasum -a 256 Hzip-tool-0.1.0-macOS-arm64.dmg
 维护者修改 `VERSION` 为新的三段版本号，提交并推送代码，然后推送对应的 `v` 标签。例如发布下一个版本：
 
 ```sh
-# 先将 VERSION 改为 0.1.1，并提交本次版本改动
+# 先将 VERSION 改为 0.1.2，并提交本次版本改动
 git add VERSION
-git commit -m "chore: release 0.1.1"
+git commit -m "chore: release 0.1.2"
 git push origin main
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 标签触发流水线后，只有两个架构的全部测试与打包均通过，才会自动创建 GitHub Release，上传四个安装包和 `SHA256SUMS.txt`。正式 Release 文件不受 Actions 产物 30 天保留期影响，公开仓库的用户可直接下载，无需登录 GitHub。
 
-标签版本会写入主应用和访达扩展的 `Info.plist`，文件名也包含版本和架构；正式版本号只支持 `v数字.数字.数字`。发布任务只在标签推送时获得仓库内容写入权限，构建与 Pull Request 任务使用只读权限。使用 GitHub 内置 `GITHUB_TOKEN`，无需添加个人令牌或 Apple 证书 Secrets。当前流程生成 ad-hoc 签名安装包；Developer ID 签名和公证需另行配置 Apple 开发者证书。
+标签版本会写入主应用和访达扩展的 `Info.plist`，文件名也包含版本和架构；正式版本号只支持 `v数字.数字.数字`。也可以在 **Run workflow** 中选择已推送的版本标签，并开启 **publish_release** 手动构建和发布；选择 `main` 时请保持该开关关闭。已有 Release 不会被覆盖，修改后请使用新的版本号。发布任务仅在版本发布时获得仓库内容写入权限，构建与 Pull Request 任务使用只读权限。使用 GitHub 内置 `GITHUB_TOKEN`，无需添加个人令牌或 Apple 证书 Secrets。当前流程生成 ad-hoc 签名安装包；Developer ID 签名和公证需另行配置 Apple 开发者证书。
 
 ## 从源码构建与验证
 
@@ -137,7 +137,7 @@ open "build/Hzip-tool.app"
 ./scripts/package.sh
 ```
 
-安装包输出到 `build/releases/`，例如 `Hzip-tool-0.1.0-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
+安装包输出到 `build/releases/`，例如 `Hzip-tool-0.1.1-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
 
 完整验证命令：
 

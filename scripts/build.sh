@@ -10,7 +10,7 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 export APP_VERSION="$(python3 scripts/version.py)"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-if [ ! -x vendor/7zip/7zz ] || ! lipo -verify_arch "$APP_ARCH" vendor/7zip/7zz >/dev/null 2>&1; then
+if [ ! -x vendor/7zip/7zz ] || ! lipo vendor/7zip/7zz -verify_arch "$APP_ARCH" >/dev/null 2>&1; then
     mkdir -p vendor/7zip
     ENGINE_ARCH=""
     if [ "$APP_ARCH" = "x86_64" ]; then ENGINE_ARCH="-x64"; fi

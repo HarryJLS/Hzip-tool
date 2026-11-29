@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '发布所选 v 标签到 Releases（仅构建时保持关闭）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,8 +45,13 @@ jobs:
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release || false }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
+          if [ "$PUBLISH_RELEASE" = "true" ] && [ "$REF_TYPE" != "tag" ]; then
+            echo '发布时请选择已经推送的 v 版本标签；main 仅用于构建。' >&2
+            exit 1
+          fi
           if [ "$REF_TYPE" = "tag" ]; then
             export APP_VERSION="$REF_NAME"
           fi
@@ -75,7 +85,7 @@ jobs:
 
   release:
     name: Publish downloadable release
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
