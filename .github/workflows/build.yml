@@ -1,0 +1,112 @@
+name: Build macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: macOS / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      APP_BUILD_NUMBER: ${{ github.run_number }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set application version and check runner
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          if [ "$REF_TYPE" = "tag" ]; then
+            export APP_VERSION="$REF_NAME"
+          fi
+          echo "APP_VERSION=$(python3 scripts/version.py)" >> "$GITHUB_ENV"
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal
+          rustup override set 1.93.0
+      - name: Build application
+        run: ./scripts/build.sh
+      - name: Test Rust core
+        run: cargo test --locked --manifest-path core/Cargo.toml
+      - name: Test archive round trips
+        run: python3 scripts/test_cli.py
+      - name: Test Finder request protocol
+        run: |
+          swiftc -O macos/Shared/FinderRequest.swift scripts/FinderRequestTest.swift -o build/finder-request-test
+          build/finder-request-test
+      - name: Test AppKit integration
+        run: '"build/Hzip-tool.app/Contents/MacOS/HzipTool" --self-test'
+      - name: Package and verify DMG / ZIP
+        run: ./scripts/package.sh
+      - name: Upload installation packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Hzip-tool-macOS-${{ matrix.arch }}
+          path: build/releases/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  release:
+    name: Publish downloadable release
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: Hzip-tool-macOS-*
+          merge-multiple: true
+          path: packages
+      - name: Verify checksums and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cd packages
+          cat SHA256SUMS-arm64.txt SHA256SUMS-x86_64.txt > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          cat > release-notes.md <<'EOF'
+          适用于 macOS 13 及以上。
+
+          - Apple Silicon（M 系列）：下载文件名含 arm64 的 DMG 或 ZIP。
+          - Intel Mac：下载文件名含 x86_64 的 DMG 或 ZIP。
+          - 打开 DMG，将 Hzip-tool.app 拖入 Applications；ZIP 解压后同样拖入「应用程序」。
+          - 当前为 ad-hoc 签名版本，尚未进行 Developer ID 签名和公证。若首次打开被系统阻止，请先尝试启动，再到「系统设置 → 隐私与安全性 → 仍要打开」。
+          - Finder 右键菜单需在应用的「权限与右键菜单」页面按引导开启。
+          - 安装细节和文件权限说明见仓库 README。SHA256SUMS.txt 可用于校验安装包。
+
+          安装包由 GitHub Actions 在两种架构上分别构建，并通过 Rust、压缩往返、Finder 请求和 AppKit 集成测试。
+          EOF
+          gh release create "$RELEASE_TAG" --verify-tag --title "Hzip-tool $RELEASE_TAG" \
+            --notes-file release-notes.md ./*.dmg ./*.zip SHA256SUMS.txt

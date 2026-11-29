@@ -1,0 +1,356 @@
+import AppKit
+import Security
+
+let accent = NSColor(calibratedRed: 0.16, green: 0.34, blue: 0.88, alpha: 1)
+let ink = NSColor.labelColor
+let muted = NSColor.secondaryLabelColor
+
+class FlippedView: NSView { override var isFlipped: Bool { true } }
+/// Opaque semantic surfaces keep settings readable over any desktop wallpaper.
+final class SurfaceView: FlippedView {
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:14,yRadius:14)
+        NSColor.controlBackgroundColor.setFill(); shape.fill()
+        NSColor.separatorColor.withAlphaComponent(0.45).setStroke(); shape.lineWidth = 0.5; shape.stroke()
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+}
+final class IconTile: FlippedView {
+    let tint: NSColor
+    init(_ name: String, frame: NSRect, tint: NSColor = accent) {
+        self.tint = tint; super.init(frame:frame)
+        let icon = symbol(name,bounds.insetBy(dx:6,dy:6),color:tint)
+        icon.autoresizingMask = [.width,.height]; icon.setAccessibilityElement(false); addSubview(icon)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        tint.withAlphaComponent(0.12).setFill()
+        NSBezierPath(roundedRect:bounds,xRadius:8,yRadius:8).fill()
+    }
+}
+/// Native vibrancy follows the system appearance and Reduce Transparency setting.
+class GlassView: FlippedView {
+    let effect = NSVisualEffectView()
+    init(frame: NSRect = .zero, material: NSVisualEffectView.Material, blending: NSVisualEffectView.BlendingMode = .withinWindow, rounded: Bool = false) {
+        super.init(frame:frame)
+        effect.frame = bounds; effect.autoresizingMask = [.width,.height]
+        effect.material = material; effect.blendingMode = blending; effect.state = .followsWindowActiveState
+        addSubview(effect)
+        if rounded {
+            wantsLayer = true; layer?.cornerRadius = 14; layer?.masksToBounds = true
+            layer?.borderWidth = 0.5
+            updateBorder()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateBorder() }
+    private func updateBorder() {
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor }
+    }
+}
+class LayoutView: FlippedView {
+    var onLayout: (() -> Void)?
+    var onFiles: (([URL]) -> Void)?
+    override func layout() { super.layout(); onLayout?() }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = sender.draggingPasteboard.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
+        guard !urls.isEmpty else { return false }; onFiles?(urls); return true
+    }
+}
+final class ActionButton: NSButton {
+    var handler: (() -> Void)?
+    convenience init(_ title: String, frame: NSRect, primary: Bool = false, action: @escaping () -> Void) {
+        self.init(frame: frame)
+        self.title = title; self.handler = action
+        bezelStyle = .rounded; target = self; self.action = #selector(performAction)
+        font = .systemFont(ofSize: 13, weight: .medium)
+        if primary { bezelColor = accent; contentTintColor = .white }
+    }
+    @objc func performAction() { handler?() }
+}
+final class ActionCheck: NSButton {
+    var handler: (() -> Void)?
+    convenience init(_ title: String, on: Bool, frame: NSRect, action: (() -> Void)? = nil) {
+        self.init(frame: frame); self.title = title; setButtonType(.switch)
+        state = on ? .on : .off; font = .systemFont(ofSize: 13)
+        target = self; self.action = #selector(change); handler = action
+    }
+    @objc func change() { handler?() }
+}
+final class ActionToggle: NSSwitch {
+    var handler: (() -> Void)?
+    init(key: String, on: Bool, frame: NSRect) {
+        super.init(frame:frame)
+        identifier = NSUserInterfaceItemIdentifier(key)
+        state = on ? .on : .off
+        target = self; action = #selector(change)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc func change() { handler?() }
+}
+func label(_ text: String, _ frame: NSRect, size: CGFloat = 13, weight: NSFont.Weight = .regular, color: NSColor = ink) -> NSTextField {
+    let v = NSTextField(labelWithString: text); v.frame = frame
+    v.font = .systemFont(ofSize: size, weight: weight); v.textColor = color
+    v.lineBreakMode = .byTruncatingTail
+    return v
+}
+func field(_ value: String, _ frame: NSRect, placeholder: String = "") -> NSTextField {
+    let f = NSTextField(frame: frame); f.stringValue = value; f.placeholderString = placeholder
+    f.font = .systemFont(ofSize: 13); f.bezelStyle = .roundedBezel
+    return f
+}
+func card(_ frame: NSRect) -> FlippedView {
+    let v = SurfaceView(frame:frame)
+    v.autoresizingMask = [.width]
+    return v
+}
+func symbol(_ name: String, _ frame: NSRect, color: NSColor = accent) -> NSImageView {
+    let v = NSImageView(frame: frame); v.image = NSImage(systemSymbolName: name, accessibilityDescription: name)
+    v.contentTintColor = color; v.imageScaling = .scaleProportionallyUpOrDown
+    return v
+}
+func prettySize(_ value: UInt64) -> String {
+    if value == 0 { return "0 KB" }
+    return ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
+}
+func archiveURL(_ url: URL) -> Bool {
+    ["zip","7z","rar","tar","gz","gzip","bz2","bzip2","xz","lz","lzip","iso","cab","pax","jar","ar","cpio","z","001","wim","dmg","tgz","tbz2","txz"].contains(url.pathExtension.lowercased())
+}
+func uniqueURL(_ url: URL) -> URL {
+    var result = url; var n = 2
+    while FileManager.default.fileExists(atPath: result.path) || FileManager.default.fileExists(atPath: result.path+".001") {
+        let ext = url.pathExtension
+        let base = ext.isEmpty ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+        result = url.deletingLastPathComponent().appendingPathComponent("\(base) (\(n))" + (ext.isEmpty ? "" : ".\(ext)")); n += 1
+    }
+    return result
+}
+
+struct FileAccessIssue: Error {
+    let url: URL
+    let writing: Bool
+    let underlying: Error
+}
+enum FileAccess {
+    /// Check only locations involved in this task. macOS can request access here.
+    /// A successful check says nothing about other folders or Full Disk Access.
+    static func check(_ request: [String:Any]) throws {
+        for path in request["paths"] as? [String] ?? [] {
+            let url = URL(fileURLWithPath:path)
+            do {
+                let values = try url.resourceValues(forKeys:[.isDirectoryKey])
+                if values.isDirectory == true {
+                    _ = try FileManager.default.contentsOfDirectory(atPath:path)
+                } else {
+                    let handle = try FileHandle(forReadingFrom:url); try handle.close()
+                }
+            } catch { throw FileAccessIssue(url:url,writing:false,underlying:error) }
+        }
+        guard let path = request["destination"] as? String, !path.isEmpty else { return }
+        let target = URL(fileURLWithPath:path)
+        var folder = (try? target.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true ? target : target.deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath:folder.path), folder.path != "/" { folder.deleteLastPathComponent() }
+        let probe = folder.appendingPathComponent(".fastzip-access-"+UUID().uuidString)
+        do {
+            try Data().write(to:probe,options:.withoutOverwriting)
+            try FileManager.default.removeItem(at:probe)
+        } catch { throw FileAccessIssue(url:folder,writing:true,underlying:error) }
+    }
+    static func isPermissionError(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSPOSIXErrorDomain && [Int(EACCES),Int(EPERM),Int(EROFS)].contains(e.code) { return true }
+        if e.domain == NSCocoaErrorDomain && [NSFileReadNoPermissionError,NSFileWriteNoPermissionError,NSFileWriteVolumeReadOnlyError].contains(e.code) { return true }
+        return (e.userInfo[NSUnderlyingErrorKey] as? Error).map(isPermissionError) ?? false
+    }
+    static func isReadOnlyError(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSPOSIXErrorDomain && e.code == Int(EROFS) { return true }
+        if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteVolumeReadOnlyError { return true }
+        return (e.userInfo[NSUnderlyingErrorKey] as? Error).map(isReadOnlyError) ?? false
+    }
+    static func isPermissionMessage(_ message: String) -> Bool {
+        let text = message.lowercased()
+        return ["permission denied","operation not permitted","access is denied","access denied","read-only file system","无权限","没有权限","拒绝访问"].contains { text.contains($0) }
+    }
+}
+
+final class DropZone: FlippedView {
+    var onFiles: (([URL]) -> Void)?
+    private var hovering = false
+    override init(frame: NSRect) { super.init(frame: frame); registerForDraggedTypes([.fileURL]); wantsLayer = true }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 14, yRadius: 14)
+        (hovering ? accent.withAlphaComponent(0.10) : accent.withAlphaComponent(0.025)).setFill(); path.fill()
+        accent.withAlphaComponent(hovering ? 0.8 : 0.3).setStroke()
+        path.lineWidth = 1.5; path.setLineDash([6, 5], count: 2, phase: 0); path.stroke()
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { hovering = true; needsDisplay = true; return .copy }
+    override func draggingExited(_ sender: NSDraggingInfo?) { hovering = false; needsDisplay = true }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        hovering = false; needsDisplay = true
+        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly:true]) as? [URL] ?? []
+        if urls.isEmpty { return false }; onFiles?(urls); return true
+    }
+}
+
+struct ArchiveEntry {
+    let path: String; let size: UInt64; let packed: UInt64
+    let directory: Bool; let encrypted: Bool; let modified: String
+    init(_ v: [String: Any]) {
+        path = v["path"] as? String ?? ""; size = (v["size"] as? NSNumber)?.uint64Value ?? 0
+        packed = (v["packed"] as? NSNumber)?.uint64Value ?? 0
+        directory = v["directory"] as? Bool ?? false; encrypted = v["encrypted"] as? Bool ?? false
+        modified = v["modified"] as? String ?? ""
+    }
+}
+struct CoreResult {
+    let output: URL?; let entries: [ArchiveEntry]; let seconds: Double
+    let error: String?; let kind: String
+}
+
+final class CoreRunner {
+    private(set) var process: Process?
+    var busy: Bool { process != nil }
+    func cancel() {
+        if let p = process { kill(-p.processIdentifier, SIGTERM); p.terminate() }
+    }
+    func run(_ request: [String: Any], progress: @escaping (Double, String) -> Void, completion: @escaping (CoreResult) -> Void) {
+        guard !busy else { return }
+        let p = Process()
+        p.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/fastzip-core")
+        let input = Pipe(), output = Pipe(), errors = Pipe()
+        p.standardInput = input; p.standardOutput = output; p.standardError = errors
+        p.qualityOfService = .utility
+        do { try p.run() } catch {
+            completion(CoreResult(output:nil, entries:[], seconds:0, error:error.localizedDescription, kind:"error")); return
+        }
+        process = p
+        let data = (try? JSONSerialization.data(withJSONObject: request)) ?? Data()
+        input.fileHandleForWriting.write(data); try? input.fileHandleForWriting.close()
+        DispatchQueue.global(qos: .utility).async {
+            var buffer = Data(), entries: [ArchiveEntry] = []
+            var result: [String:Any] = [:], failure: [String:Any] = [:]
+            let stream = output.fileHandleForReading
+            while true {
+                let chunk = stream.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let newline = buffer.firstIndex(of: 10) {
+                    let line = buffer.prefix(upTo: newline); buffer.removeSubrange(...newline)
+                    guard let event = try? JSONSerialization.jsonObject(with: line) as? [String:Any] else { continue }
+                    switch event["event"] as? String {
+                    case "entry": if let e = event["entry"] as? [String:Any] { entries.append(ArchiveEntry(e)) }
+                    case "progress":
+                        let pct = (event["percent"] as? NSNumber)?.doubleValue ?? 0
+                        let message = event["message"] as? String ?? "正在处理…"
+                        DispatchQueue.main.async { progress(pct, message) }
+                    case "result": result = event
+                    case "error": failure = event
+                    default: break
+                    }
+                }
+            }
+            p.waitUntilExit()
+            let error = failure["message"] as? String ?? (p.terminationStatus != 0 ? "任务未完成（\(p.terminationStatus)）" : nil)
+            let path = result["output"] as? String
+            let response = CoreResult(output:path.map { URL(fileURLWithPath:$0) }, entries:entries,
+                seconds:result["seconds"] as? Double ?? 0, error:error, kind:failure["kind"] as? String ?? "error")
+            DispatchQueue.main.async { self.process = nil; completion(response) }
+        }
+    }
+}
+
+struct PasswordRecord: Codable {
+    let id: String; let name: String; let date: Date
+}
+final class PasswordVault {
+    static let shared = PasswordVault()
+    private let service = "local.fastzip.lite.passwords"
+    var records: [PasswordRecord] {
+        get { (try? JSONDecoder().decode([PasswordRecord].self, from: UserDefaults.standard.data(forKey:"passwordRecords") ?? Data())) ?? [] }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey:"passwordRecords") }
+    }
+    func password(_ id: String) -> String? {
+        let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service,
+            kSecAttrAccount as String:id, kSecReturnData as String:true, kSecMatchLimit as String:kSecMatchLimitOne]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data:data, encoding:.utf8)
+    }
+    @discardableResult func add(_ password: String, name: String) -> Bool {
+        if records.contains(where:{ self.password($0.id) == password }) { return true }
+        let id = UUID().uuidString
+        let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service,
+            kSecAttrAccount as String:id, kSecAttrLabel as String:"Hzip-tool · \(name)",
+            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlocked, kSecValueData as String:Data(password.utf8)]
+        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { return false }
+        records.append(PasswordRecord(id:id, name:name, date:Date())); return true
+    }
+    func remove(_ id: String) {
+        let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service, kSecAttrAccount as String:id]
+        SecItemDelete(query as CFDictionary); records.removeAll { $0.id == id }
+    }
+}
+
+func makeLogo(size: CGFloat) -> NSImage {
+    let image = NSImage(size:NSSize(width:size,height:size))
+    image.lockFocus()
+    defer { image.unlockFocus() }
+    func color(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed:CGFloat((hex >> 16) & 255)/255,
+                green:CGFloat((hex >> 8) & 255)/255,
+                blue:CGFloat(hex & 255)/255,alpha:alpha)
+    }
+    let inset = size * 0.085
+    let tile = NSRect(x:inset,y:inset,width:size-2*inset,height:size-2*inset)
+    let radius = tile.width * 0.225
+    let shape = NSBezierPath(roundedRect:tile,xRadius:radius,yRadius:radius)
+
+    // One vector drawing supplies the Dock, Finder, sidebar and About page.
+    NSGraphicsContext.saveGraphicsState()
+    let tileShadow = NSShadow()
+    tileShadow.shadowColor = color(0x001A48,alpha:0.28)
+    tileShadow.shadowBlurRadius = size * 0.035
+    tileShadow.shadowOffset = NSSize(width:0,height:-size*0.018)
+    tileShadow.set()
+    color(0x002FA7).setFill(); shape.fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    NSGradient(colors:[color(0x002FA7),color(0x0754AB),color(0x00BA73)],
+               atLocations:[0,0.42,1],colorSpace:.sRGB)!.draw(in:shape,angle:-45)
+    NSGradient(starting:NSColor.white.withAlphaComponent(0.055),
+               ending:NSColor.white.withAlphaComponent(0))!.draw(in:shape,angle:-90)
+    NSGradient(starting:NSColor.black.withAlphaComponent(0),
+               ending:color(0x00203D,alpha:0.12))!.draw(in:shape,angle:-90)
+
+    let rimInset = size * 0.002
+    let rim = NSBezierPath(roundedRect:tile.insetBy(dx:rimInset,dy:rimInset),
+                           xRadius:radius-rimInset,yRadius:radius-rimInset)
+    rim.lineWidth = max(0.35,size*0.002)
+    NSColor.white.withAlphaComponent(0.30).setStroke(); rim.stroke()
+
+    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+        NSPoint(x:tile.minX+tile.width*x,y:tile.minY+tile.height*y)
+    }
+    let bolt = NSBezierPath()
+    bolt.move(to:point(0.15,0.15)); bolt.line(to:point(0.465,0.70))
+    bolt.line(to:point(0.555,0.55)); bolt.line(to:point(0.855,0.85))
+    bolt.line(to:point(0.555,0.28)); bolt.line(to:point(0.445,0.425)); bolt.close()
+
+    NSGraphicsContext.saveGraphicsState()
+    let boltShadow = NSShadow()
+    boltShadow.shadowColor = color(0x002B35,alpha:0.38)
+    boltShadow.shadowBlurRadius = size * 0.010
+    boltShadow.shadowOffset = NSSize(width:0,height:-size*0.006)
+    boltShadow.set()
+    color(0xBF821B).setFill(); bolt.fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    NSGradient(colors:[color(0xFFF0AB),color(0xF5CB5B),color(0xD99724)],
+               atLocations:[0,0.46,1],colorSpace:.sRGB)!.draw(in:bolt,angle:-65)
+    bolt.lineWidth = max(0.2,size*0.0015)
+    color(0xFFE6A0,alpha:0.65).setStroke(); bolt.stroke()
+    return image
+}

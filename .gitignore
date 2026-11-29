@@ -1,0 +1,8 @@
+/target/
+/core/target/
+/build/
+.DS_Store
+/.agents/
+__pycache__/
+*.pyc
+/vendor/7zip/7zip.tar.xz

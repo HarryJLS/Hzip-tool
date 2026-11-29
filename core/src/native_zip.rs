@@ -1,0 +1,322 @@
+//! Streaming ZIP with compatible Deflate or optional Zstandard and UTF-8
+//! AES passwords. Bounded payload/output buffers; no whole-file allocations.
+use super::*;
+use std::io::BufWriter;
+use std::os::unix::fs::PermissionsExt;
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+pub fn is_zip(path: &Path) -> bool {
+    let mut header = [0; 4];
+    fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok()
+        && header[..2] == *b"PK"
+}
+
+fn open_archive(path: &Path) -> Result<(ZipArchive<fs::File>, Option<Staging>)> {
+    if path.extension().is_some_and(|s| s == "001") {
+        let stage = staging(&std::env::temp_dir())?;
+        let merged = stage.0.join("joined.zip");
+        let mut output = fs::File::create(&merged).map_err(|e| e.to_string())?;
+        let stem = path.with_extension("");
+        let mut volume = 1;
+        loop {
+            let part = PathBuf::from(format!("{}.{volume:03}", stem.display()));
+            if !part.exists() {
+                break;
+            }
+            copy_stream(
+                fs::File::open(&part).map_err(|e| e.to_string())?,
+                &mut output,
+            )?;
+            volume += 1;
+        }
+        drop(output);
+        let archive = ZipArchive::new(fs::File::open(&merged).map_err(|e| e.to_string())?)
+            .map_err(zip_error)?;
+        return Ok((archive, Some(stage)));
+    }
+    Ok((
+        ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?).map_err(zip_error)?,
+        None,
+    ))
+}
+
+fn zip_error(e: zip::result::ZipError) -> String {
+    match e {
+        zip::result::ZipError::InvalidPassword => "PASSWORD:密码错误，或压缩包需要密码".into(),
+        _ => e.to_string(),
+    }
+}
+
+fn copy_stream(mut input: impl Read, mut output: impl Write) -> Result<()> {
+    let mut buffer = [0u8; 65536];
+    loop {
+        if CANCELLED.load(Ordering::Relaxed) {
+            return Err("任务已取消".into());
+        }
+        let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..count])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn matches(pattern: &str, name: &str) -> bool {
+    let chars: Vec<_> = name.chars().collect();
+    let mut state = vec![false; chars.len() + 1];
+    state[0] = true;
+    for token in pattern.chars() {
+        let mut next = vec![false; chars.len() + 1];
+        if token == '*' {
+            next[0] = state[0];
+        }
+        for i in 0..chars.len() {
+            next[i + 1] = if token == '*' {
+                state[i + 1] || next[i]
+            } else {
+                state[i] && (token == '?' || token == chars[i])
+            };
+        }
+        state = next;
+    }
+    state[chars.len()]
+}
+
+fn zip_time(metadata: &fs::Metadata) -> zip::DateTime {
+    let seconds = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|t| t.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&seconds, &mut tm);
+    }
+    zip::DateTime::from_date_and_time(
+        (tm.tm_year + 1900) as u16,
+        (tm.tm_mon + 1) as u8,
+        tm.tm_mday as u8,
+        tm.tm_hour as u8,
+        tm.tm_min as u8,
+        tm.tm_sec as u8,
+    )
+    .unwrap_or_default()
+}
+fn system_time(time: zip::DateTime) -> Option<SystemTime> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = i32::from(time.year()) - 1900;
+    tm.tm_mon = i32::from(time.month()) - 1;
+    tm.tm_mday = i32::from(time.day());
+    tm.tm_hour = i32::from(time.hour());
+    tm.tm_min = i32::from(time.minute());
+    tm.tm_sec = i32::from(time.second());
+    tm.tm_isdst = -1;
+    let seconds = unsafe { libc::mktime(&mut tm) };
+    if seconds < 0 {
+        None
+    } else {
+        Some(UNIX_EPOCH + std::time::Duration::from_secs(seconds as u64))
+    }
+}
+
+pub fn collect(
+    r: &Request,
+    paths: &[PathBuf],
+    common: &Path,
+) -> Result<Vec<(PathBuf, String, fs::Metadata)>> {
+    let mut queue: Vec<PathBuf> = paths.to_vec();
+    let mut items = Vec::new();
+    while let Some(path) = queue.pop() {
+        if CANCELLED.load(Ordering::Relaxed) {
+            return Err("任务已取消".into());
+        }
+        let name = path
+            .strip_prefix(common)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned();
+        if r.excludes.iter().any(|pattern| {
+            if pattern.contains('/') {
+                matches(pattern, &name)
+            } else {
+                name.split('/').any(|part| matches(pattern, part))
+            }
+        }) {
+            continue;
+        }
+        if !safe_member(&name) {
+            return Err(format!("不支持打包不安全的文件路径：{name}"));
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("不支持打包符号链接：{name}"));
+        }
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(format!("不支持打包特殊文件：{name}"));
+        }
+        if metadata.is_dir() {
+            for child in fs::read_dir(&path).map_err(|e| e.to_string())? {
+                queue.push(child.map_err(|e| e.to_string())?.path());
+            }
+        }
+        items.push((path, name, metadata));
+        if items.len() + queue.len() > 100_000 {
+            return Err("文件数量超过 100,000".into());
+        }
+    }
+    items.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(items)
+}
+
+pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) -> Result<()> {
+    let items = collect(r, paths, common)?;
+    let file = fs::File::create(output).map_err(|e| e.to_string())?;
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+    let options = SimpleFileOptions::default()
+        .compression_method(if r.level == 0 {
+            CompressionMethod::Stored
+        } else if r.zip_method == "zstd" {
+            CompressionMethod::Zstd
+        } else {
+            CompressionMethod::Deflated
+        })
+        .compression_level(if r.level == 0 {
+            None
+        } else {
+            // zlib-rs level 1 sacrifices a lot of ratio on repeated text.
+            // Level 2 keeps the fast path with substantially better matches.
+            Some(if r.zip_method != "zstd" && r.level == 1 {
+                2
+            } else {
+                r.level.min(9)
+            } as i64)
+        });
+    let options = if r.password.is_empty() {
+        options
+    } else {
+        options.with_aes_encryption(AesMode::Aes256, &r.password)
+    };
+    let total: u64 = items
+        .iter()
+        .filter(|(_, _, m)| m.is_file())
+        .map(|(_, _, m)| m.len())
+        .sum();
+    let mut completed = 0u64;
+    let mut timer = Instant::now();
+    let mut buffer = [0u8; 65536];
+    for (index, (path, name, meta)) in items.iter().enumerate() {
+        let opts = options
+            .last_modified_time(zip_time(meta))
+            .unix_permissions(meta.permissions().mode())
+            .large_file(meta.len() >= 0xffff_ffff);
+        if meta.is_dir() {
+            writer.add_directory(name, opts).map_err(zip_error)?;
+        } else {
+            writer.start_file(name, opts).map_err(zip_error)?;
+            let mut input = fs::File::open(path).map_err(|e| e.to_string())?;
+            loop {
+                if CANCELLED.load(Ordering::Relaxed) {
+                    return Err("任务已取消".into());
+                }
+                let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
+                if count == 0 {
+                    break;
+                }
+                writer
+                    .write_all(&buffer[..count])
+                    .map_err(|e| e.to_string())?;
+                completed = completed.saturating_add(count as u64);
+                if timer.elapsed().as_millis() >= 100 {
+                    emit(
+                        json!({"event":"progress","percent":((completed as u128 * 99) / total.max(1) as u128).min(99),"message":"正在压缩…"}),
+                    );
+                    timer = Instant::now();
+                }
+            }
+        }
+        if index % 32 == 0 && total == 0 {
+            emit(
+                json!({"event":"progress","percent":((index+1)*99/items.len().max(1)),"message":"正在压缩…"}),
+            );
+        }
+    }
+    let mut output = writer.finish().map_err(zip_error)?;
+    output.flush().map_err(|e| e.to_string())?;
+    output.get_ref().sync_all().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn split(path: &Path, megabytes: u64) -> Result<()> {
+    let mut input = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut remaining = input.metadata().map_err(|e| e.to_string())?.len();
+    let mut volume = 1;
+    while remaining > 0 {
+        let count = remaining.min(megabytes * 1024 * 1024);
+        let output = fs::File::create(format!("{}.{volume:03}", path.display()))
+            .map_err(|e| e.to_string())?;
+        copy_stream((&mut input).take(count), output)?;
+        remaining -= count;
+        volume += 1;
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn extract(r: &Request, path: &Path, destination: &Path) -> Result<()> {
+    let (mut archive, _staging) = open_archive(path)?;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index_decrypt(index, r.password.as_bytes())
+            .map_err(zip_error)?;
+        let name = file.name().map_err(zip_error)?.into_owned();
+        if r.action == "preview" && name != r.member {
+            continue;
+        }
+        if !safe_member(&name)
+            || file
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(format!("不安全的归档路径：{name}"));
+        }
+        let out = destination.join(&name);
+        if file.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        } else {
+            fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+            let mut writer = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&out)
+                .map_err(|e| e.to_string())?;
+            copy_stream(&mut file, &mut writer)?;
+            if let Some(modified) = file.last_modified().and_then(system_time) {
+                writer
+                    .set_times(fs::FileTimes::new().set_modified(modified))
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(mode) = file.unix_mode() {
+                fs::set_permissions(&out, fs::Permissions::from_mode(mode & 0o777))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn test(r: &Request, path: &Path) -> Result<()> {
+    let (mut archive, _staging) = open_archive(path)?;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index_decrypt(index, r.password.as_bytes())
+            .map_err(zip_error)?;
+        copy_stream(&mut file, io::sink())?;
+    }
+    Ok(())
+}

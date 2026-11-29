@@ -1,0 +1,236 @@
+"""Real archive round trips and failure checks. No third-party Python packages."""
+import io
+import json
+import lzma
+import os
+from pathlib import Path
+import signal
+import subprocess
+import struct
+import tarfile
+import tempfile
+import time
+import unittest
+import zipfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+CORE = ROOT / "core/target/release/fastzip-core"
+ENGINE = ROOT / "vendor/7zip/7zz"
+ENV = dict(os.environ, FASTZIP_ENGINE=str(ENGINE))
+
+
+def request(payload, success=True):
+    p = subprocess.run([CORE], input=json.dumps(payload), text=True, capture_output=True, env=ENV, timeout=45)
+    events = [json.loads(line) for line in p.stdout.splitlines()]
+    if success:
+        assert p.returncode == 0, (events, p.stderr)
+        assert events[-1]["event"] == "result", events
+    else:
+        assert p.returncode != 0 and events[-1]["event"] == "error", events
+    return events
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fastzip-test-")
+        self.root = Path(self.temp.name)
+        self.source = self.root / "资料 文件夹"
+        self.source.mkdir()
+        (self.source / "中文 空格.txt").write_text("FastZip 测试\n" * 5000)
+        (self.source / ".DS_Store").write_bytes(b"metadata")
+        (self.source / "临时.tmp").write_text("temporary")
+        (self.source / "empty").mkdir()
+        (self.source / "nested").mkdir()
+        (self.source / "nested/data.bin").write_bytes(bytes(range(256)) * 100)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def compress(self, fmt="zip", **options):
+        archive = self.root / ("archive." + fmt)
+        r = dict(action="compress", paths=[str(self.source)], destination=str(archive), format=fmt,
+                 level=1, threads=2, dictionary_mb=4, excludes=[".DS_Store", "*.tmp"])
+        r.update(options)
+        result = request(r)[-1]
+        return Path(result["output"])
+
+    def round_trip(self, fmt="zip", password="", **options):
+        archive = self.compress(fmt, password=password, **options)
+        entries = request(dict(action="list", paths=[str(archive)], password=password))
+        names = [e["entry"]["path"] for e in entries if e["event"] == "entry"]
+        self.assertTrue(any("中文 空格.txt" in n for n in names), names)
+        self.assertFalse(any(".DS_Store" in n or ".tmp" in n for n in names), names)
+        out = self.root / "restored"
+        request(dict(action="extract", paths=[str(archive)], destination=str(out), password=password, threads=2))
+        for relative in ["中文 空格.txt", "nested/data.bin"]:
+            self.assertEqual((out/self.source.name/relative).read_bytes(), (self.source/relative).read_bytes())
+        self.assertTrue((out/self.source.name/"empty").is_dir())
+        request(dict(action="test", paths=[str(archive)], password=password, threads=2))
+        return archive
+
+    def test_zip_round_trip(self): self.round_trip()
+    def test_7z_round_trip(self): self.round_trip("7z")
+    def test_zip_ascii_password(self): self.round_trip(password="test-password!123")
+    def test_zip_unicode_password(self): self.round_trip(password="中文密码🔐123")
+    def test_zstd_zip_round_trip(self):
+        archive = self.round_trip(zip_method="zstd")
+        with zipfile.ZipFile(archive) as z:
+            self.assertTrue(all(i.compress_type == 93 for i in z.infolist() if not i.is_dir()))
+    def test_zstd_zip_unicode_password(self): self.round_trip(zip_method="zstd", password="中文密码🔐123")
+    def test_zstd_zip_ascii_password(self): self.round_trip(zip_method="zstd", password="test-password!123")
+    def test_zstd_zip_split(self):
+        (self.source/"large.bin").write_bytes(os.urandom(2*1024*1024))
+        self.round_trip(zip_method="zstd", password="中文密码🔐123", split_mb=1)
+    def test_store_overrides_zip_algorithm(self):
+        archive = self.round_trip(zip_method="zstd", level=0)
+        with zipfile.ZipFile(archive) as z:
+            self.assertTrue(all(i.compress_type == 0 for i in z.infolist() if not i.is_dir()))
+    def test_rejects_invalid_algorithm(self):
+        for fmt, method in [("zip","unknown"),("7z","zstd")]:
+            request(dict(action="compress",paths=[str(self.source)],destination=str(self.root/("invalid."+fmt)),format=fmt,zip_method=method),success=False)
+    def test_overlapping_inputs(self):
+        archive = self.compress(paths=[str(self.source/"中文 空格.txt"),str(self.source),str(self.source)])
+        with zipfile.ZipFile(archive) as z:
+            self.assertEqual(len(z.namelist()),len(set(z.namelist())))
+            self.assertEqual(z.read(self.source.name+"/中文 空格.txt"),(self.source/"中文 空格.txt").read_bytes())
+    def test_rejects_input_links_and_special_files(self):
+        link = self.source/"link"
+        link.symlink_to(self.source/"中文 空格.txt")
+        for fmt in ["zip","7z"]:
+            for paths in [[str(self.source)],[str(link)]]:
+                request(dict(action="compress",paths=paths,destination=str(self.root/("unsafe."+fmt)),format=fmt),success=False)
+        link.unlink()
+        os.mkfifo(self.source/"pipe")
+        for fmt in ["zip","7z"]:
+            request(dict(action="compress",paths=[str(self.source)],destination=str(self.root/("fifo."+fmt)),format=fmt),success=False)
+    def test_zip_unicode_preserves_modified_time(self):
+        original = self.source/"中文 空格.txt"
+        os.utime(original,(1700000000,1700000000))
+        self.round_trip(password="中文密码123")
+        restored = self.root/"restored"/self.source.name/"中文 空格.txt"
+        self.assertLessEqual(abs(restored.stat().st_mtime-original.stat().st_mtime),2)
+    def test_7z_unicode_header_encryption(self): self.round_trip("7z", password="中文密码🔐123", header_encryption=True)
+    def test_solid_7z(self): self.round_trip("7z", solid=True, level=5)
+    def test_store_zip(self): self.round_trip(level=0)
+    def test_store_7z(self): self.round_trip("7z", level=0)
+
+    def test_split_7z(self):
+        (self.source/"large.bin").write_bytes(os.urandom(3*1024*1024))
+        archive = self.round_trip("7z", level=0, split_mb=1)
+        self.assertTrue(archive.name.endswith(".001"))
+        self.assertTrue(archive.with_suffix(".003").exists())
+
+    def test_split_zip(self):
+        (self.source/"large.bin").write_bytes(os.urandom(3*1024*1024))
+        self.round_trip(level=0, split_mb=1)
+
+    def test_split_zip_unicode_password(self):
+        (self.source/"large.bin").write_bytes(os.urandom(3*1024*1024))
+        self.round_trip(password="中文密码123", level=0, split_mb=1)
+
+    def test_password_failure_preserves_destination(self):
+        archive = self.compress("7z", password="correct", header_encryption=True)
+        out = self.root/"out"
+        events = request(dict(action="extract", paths=[str(archive)], destination=str(out), password="wrong"),success=False)
+        self.assertEqual(events[-1]["kind"],"password")
+        self.assertFalse(out.exists())
+        self.assertFalse(list(self.root.glob(".fastzip-*")))
+
+    def test_no_overwrite(self):
+        archive = self.compress()
+        original = archive.read_bytes()
+        request(dict(action="compress",paths=[str(self.source)],destination=str(archive),format="zip"),success=False)
+        self.assertEqual(archive.read_bytes(),original)
+
+    def test_preview_extracts_one_member(self):
+        archive = self.compress()
+        member = self.source.name+"/中文 空格.txt"
+        out = self.root/"preview"
+        result = request(dict(action="preview",paths=[str(archive)],destination=str(out),member=member))[-1]
+        self.assertEqual(Path(result["output"]).read_bytes(),(self.source/"中文 空格.txt").read_bytes())
+        self.assertEqual(len([p for p in out.rglob("*") if p.is_file()]),1)
+
+    def test_merge_keeps_existing_files(self):
+        archive = self.compress()
+        out = self.root/"merged"; out.mkdir(); (out/self.source.name).write_text("keep me")
+        request(dict(action="extract",paths=[str(archive)],destination=str(out),merge=True))
+        self.assertEqual((out/self.source.name).read_text(),"keep me")
+        self.assertTrue((out/(self.source.name+" (2)")).is_dir())
+
+    def test_rejects_traversal(self):
+        archive = self.root/"malicious.zip"
+        with zipfile.ZipFile(archive,"w") as z: z.writestr("../escape.txt","escape")
+        request(dict(action="extract",paths=[str(archive)],destination=str(self.root/"out")),success=False)
+        self.assertFalse((self.root/"escape.txt").exists())
+
+    def test_rejects_symlinks(self):
+        archive = self.root/"link.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            info = zipfile.ZipInfo("link"); info.create_system = 3; info.external_attr = 0o120777 << 16
+            z.writestr(info,"/tmp")
+        request(dict(action="extract",paths=[str(archive)],destination=str(self.root/"out")),success=False)
+
+    def test_tar_and_stream_formats(self):
+        for mode,ext in [("w","tar"),("w:gz","tar.gz"),("w:bz2","tar.bz2"),("w:xz","tar.xz")]:
+            archive = self.root/("test."+ext)
+            with tarfile.open(archive,mode) as t: t.add(self.source,arcname="files")
+            out = self.root/("out-"+ext)
+            entries = request(dict(action="list",paths=[str(archive)]))
+            self.assertTrue(any(e.get("entry",{}).get("path","").endswith("中文 空格.txt") for e in entries))
+            request(dict(action="extract",paths=[str(archive)],destination=str(out)))
+            self.assertEqual((out/"files/中文 空格.txt").read_bytes(),(self.source/"中文 空格.txt").read_bytes())
+
+    def test_rejects_recursive_output(self):
+        request(dict(action="compress",paths=[str(self.source)],destination=str(self.source/"recursive.zip"),format="zip"),success=False)
+
+    def test_lzip_raw_and_tar(self):
+        for is_tar in [False,True]:
+            if is_tar:
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf,mode="w") as t: t.add(self.source,arcname="files")
+                payload = buf.getvalue()
+            else: payload = (self.source/"中文 空格.txt").read_bytes()
+            compressed = lzma.compress(payload,format=lzma.FORMAT_RAW,filters=[dict(id=lzma.FILTER_LZMA1,dict_size=1<<23,lc=3,lp=0,pb=2)])
+            data = b'LZIP\x01\x17'+compressed+struct.pack('<IQQ',zlib.crc32(payload),len(payload),len(compressed)+26)
+            archive = self.root/("test.tar.lz" if is_tar else "test.lz"); archive.write_bytes(data)
+            out = self.root/("out-lzip-tar" if is_tar else "out-lzip")
+            request(dict(action="extract",paths=[str(archive)],destination=str(out)))
+            file = out/"files/中文 空格.txt" if is_tar else out/"test"
+            self.assertEqual(file.read_bytes(),(self.source/"中文 空格.txt").read_bytes())
+
+    def test_cancel_cleans_staging(self):
+        self.cancel_compression("7z")
+
+    def test_zip_cancel_cleans_staging(self):
+        self.cancel_compression("zip")
+
+    def test_zip_large_file_reports_byte_progress(self):
+        # A single large payload must report intermediate progress; a
+        # per-file counter cannot satisfy this contract.
+        (self.source/"large.bin").write_bytes(os.urandom(32*1024*1024))
+        events = request(dict(action="compress",paths=[str(self.source/"large.bin")],destination=str(self.root/"progress.zip"),format="zip",level=9))
+        progress = [e["percent"] for e in events if e["event"] == "progress"]
+        self.assertTrue(any(0 < p < 99 for p in progress),events)
+        self.assertEqual(progress,sorted(progress))
+
+    def cancel_compression(self, fmt):
+        (self.source/"large.bin").write_bytes(os.urandom(32*1024*1024))
+        out = self.root/("cancel."+fmt)
+        r = dict(action="compress",paths=[str(self.source)],destination=str(out),format=fmt,level=9,threads=1,dictionary_mb=32)
+        p = subprocess.Popen([CORE],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=ENV)
+        p.stdin.write(json.dumps(r)); p.stdin.close()
+        deadline = time.monotonic()+5
+        while not list(self.root.glob(".fastzip-*")) and time.monotonic()<deadline: time.sleep(0.01)
+        time.sleep(0.08)
+        os.killpg(p.pid,signal.SIGTERM)
+        p.wait(timeout=10)
+        events = [json.loads(line) for line in p.stdout.read().splitlines()]
+        self.assertEqual(events[-1]["kind"],"cancelled")
+        self.assertFalse(out.exists())
+        self.assertFalse(list(self.root.glob(".fastzip-*")))
+        p.stdout.close(); p.stderr.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
