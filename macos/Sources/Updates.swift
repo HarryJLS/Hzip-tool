@@ -266,7 +266,7 @@ extension AppDelegate {
         let panel = addCard(y:y+36,height:242)
         settingRow("自动检查更新",detail:"每天检查 GitHub 正式 Release，启动和后台运行时检查。",key:"checkUpdatesAutomatically",y:0,in:panel,rowHeight:68)
         settingRow("自动安装更新",detail:"自动下载并校验，等待任务完成后安装并重启。",key:"installUpdatesAutomatically",y:68,in:panel,rowHeight:68)
-        let text = label(updater.status,NSRect(x:20,y:148,width:panel.bounds.width-40,height:32),size:12,color:muted)
+        let text = label(updater.status,NSRect(x:20,y:148,width:panel.bounds.width-40,height:32),size:12,color:PreferencePalette.secondary)
         text.autoresizingMask = [.width]; text.maximumNumberOfLines = 2; text.lineBreakMode = .byTruncatingTail
         panel.addSubview(text); updateStatusLabel = text
         updateCheckButton = action("检查更新",x:16,y:196,w:100,in:panel) { [weak self] in self?.checkForUpdates() }

@@ -116,14 +116,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         let w = root.bounds.width, h = root.bounds.height
         backdrop.frame = root.bounds; ambient.frame = root.bounds
         sidebar.frame = NSRect(x:0,y:0,width:212,height:h)
-        let headerHeight: CGFloat = page == "preferences" ? 168 : 104
+        let headerHeight: CGFloat = page == "preferences" ? 164 : 104
         header.frame = NSRect(x:212,y:0,width:w-212,height:headerHeight)
         scroll.frame = NSRect(x:212,y:headerHeight,width:w-212,height:h-headerHeight-50)
         footer.frame = NSRect(x:212,y:h-50,width:w-212,height:50)
         body.frame.size.width = scroll.contentSize.width
         heading?.frame.size.width = w-292
         subtitle?.frame.size.width = w-292
-        preferenceSaveLabel?.frame.origin.x = w-212-152
+        preferenceSaveLabel?.frame.origin.x = w-212-174
         statusLabel?.frame.origin.y = h-32
         progressBar?.frame = NSRect(x:245,y:h-11,width:w-375,height:4)
         cancelButton?.frame.origin = NSPoint(x:w-112,y:h-39)
@@ -191,14 +191,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         body.subviews.forEach { $0.removeFromSuperview() }
         preferenceSaveLabel?.removeFromSuperview(); preferenceSaveLabel = nil
         preferenceTabs?.removeFromSuperview(); preferenceTabs = nil
+        let fresh = page == "preferences"
+        ambient.freshStyle = fresh; sidebar.freshStyle = fresh; footer.freshStyle = fresh
+        heading.textColor = fresh ? PreferencePalette.text : ink
+        subtitle.textColor = fresh ? PreferencePalette.secondary : muted
+        heading.font = .systemFont(ofSize:fresh ? 26 : 25,weight:.semibold)
         layout()
         body.frame.size.height = 630
         inputTable = nil; archiveTable = nil; search = nil; startButton = nil
         outputField = nil; passwordField = nil; splitField = nil; archiveStatus = nil; summary = nil
         algorithmControl = nil; algorithmHint = nil
         for (id,button) in navigation {
-            button.layer?.backgroundColor = (id == page ? accent.withAlphaComponent(0.14) : NSColor.clear).cgColor
-            button.contentTintColor = id == page ? accent : (id == "about" ? muted : ink)
+            root.effectiveAppearance.performAsCurrentDrawingAppearance {
+                button.layer?.backgroundColor = (id == page ? (fresh ? PreferencePalette.surface : accent.withAlphaComponent(0.14)) : NSColor.clear).cgColor
+            }
+            button.contentTintColor = fresh ? (id == page ? PreferencePalette.blue : PreferencePalette.secondary) : (id == page ? accent : (id == "about" ? muted : ink))
         }
         switch page {
         case "compress": showCompress()
@@ -217,10 +224,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     func title(_ name: String, _ detail: String) { heading.stringValue = name; subtitle.stringValue = detail }
     func section(_ text: String, at y: CGFloat) { body.addSubview(label(text,NSRect(x:30,y:y,width:width-60,height:24),size:14,weight:.semibold)) }
     func addCard(y: CGFloat, height: CGFloat) -> FlippedView {
-        let v = card(NSRect(x:30,y:y,width:width-60,height:height)); body.addSubview(v); return v
+        let frame = NSRect(x:30,y:y,width:width-60,height:height)
+        let v: FlippedView = page == "preferences" ? PreferenceSurfaceView(frame:frame) : card(frame)
+        v.autoresizingMask = [.width]; body.addSubview(v); return v
     }
     @discardableResult func action(_ text: String, x: CGFloat, y: CGFloat, w: CGFloat = 120, primary: Bool = false, in view: NSView? = nil, _ handler: @escaping () -> Void) -> ActionButton {
         let b = ActionButton(text,frame:NSRect(x:x,y:y,width:w,height:34),primary:primary,action:handler)
+        b.freshStyle = page == "preferences"
         (view ?? body).addSubview(b); return b
     }
 
