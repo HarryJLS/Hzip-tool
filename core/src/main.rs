@@ -338,10 +338,16 @@ fn staging(parent: &Path) -> Result<Staging> {
     Ok(Staging(p))
 }
 
-// Hard links publish complete regular files atomically without replacing an
-// existing destination (std::fs::rename would overwrite a racing writer).
+// Move a completed staged file without replacing a racing writer. Rename is
+// the primary path because some external/network filesystems do not support
+// hard links; the hard-link fallback keeps the no-overwrite guarantee where
+// renamex_np is unavailable.
 fn publish_file(from: &Path, to: &Path) -> Result<()> {
-    fs::hard_link(from, to).map_err(|e| format!("无法保存 {}：{e}", to.display()))?;
+    if let Err(rename_error) = rename_exclusive(from, to) {
+        fs::hard_link(from, to)
+            .map_err(|e| format!("无法保存 {}：{rename_error}；{e}", to.display()))?;
+        fs::remove_file(from).map_err(|e| format!("无法清理临时文件：{e}"))?;
+    }
     Ok(())
 }
 
@@ -367,8 +373,8 @@ fn progress(line: &str, last: &mut u8, timer: &mut Instant) {
 }
 
 fn check_path(path: &Path) -> Result<PathBuf> {
-    if path.to_string_lossy().contains(['\n', '\r', '\0']) {
-        return Err("文件路径不能包含换行符".into());
+    if path.to_string_lossy().contains('\0') {
+        return Err("文件路径包含无效字符".into());
     }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -493,10 +499,10 @@ fn compress(r: &Request) -> Result<PathBuf> {
             args.push("-mem=AES256".into());
         }
     }
-    let renames = if r.format == "7z" {
+    let (renames, skipped) = if r.format == "7z" {
         native_zip::validate_sources(r, &paths, &common)?
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     // 7-Zip's split volumes cannot be renamed in place. Build an unsplit
     // archive first when a safe-name migration is needed, then split the
@@ -510,18 +516,38 @@ fn compress(r: &Request) -> Result<PathBuf> {
             args.push(format!("-xr!{pattern}"));
         }
     }
-    // UTF-8 listfile avoids ARG_MAX and preserves spaces / leading '-' names.
-    let list = stage.0.join("input-list.txt");
-    let mut input = fs::File::create(&list).map_err(|e| e.to_string())?;
-    for path in &paths {
-        let relative = path.strip_prefix(&common).map_err(|e| e.to_string())?;
-        writeln!(input, "{}", relative.display()).map_err(|e| e.to_string())?;
+    // Native ZIP skips these entries during collection. 7-Zip scans the
+    // source tree itself, so exclude the exact paths it would otherwise add.
+    for name in &skipped {
+        args.push(format!("-x!{name}"));
     }
-    args.extend([
-        "-scsUTF-8".into(),
-        output.to_string_lossy().into(),
-        format!("@{}", list.display()),
-    ]);
+    // A line-oriented listfile cannot represent a selected root whose name
+    // contains a line break. That rare case uses direct args instead; normal
+    // trees still use the listfile to avoid ARG_MAX.
+    let direct_inputs = r.format == "7z"
+        && paths
+            .iter()
+            .any(|path| path.to_string_lossy().contains(['\n', '\r']));
+    if direct_inputs {
+        args.extend(["-scsUTF-8".into(), "--".into(), output.to_string_lossy().into()]);
+        for path in &paths {
+            let relative = path.strip_prefix(&common).map_err(|e| e.to_string())?;
+            args.push(relative.to_string_lossy().into_owned());
+        }
+    } else {
+        // UTF-8 listfile avoids ARG_MAX and preserves spaces / leading '-' names.
+        let list = stage.0.join("input-list.txt");
+        let mut input = fs::File::create(&list).map_err(|e| e.to_string())?;
+        for path in &paths {
+            let relative = path.strip_prefix(&common).map_err(|e| e.to_string())?;
+            writeln!(input, "{}", relative.display()).map_err(|e| e.to_string())?;
+        }
+        args.extend([
+            "-scsUTF-8".into(),
+            output.to_string_lossy().into(),
+            format!("@{}", list.display()),
+        ]);
+    }
     let mut last = 255;
     let mut timer = Instant::now();
     if r.format == "zip" {

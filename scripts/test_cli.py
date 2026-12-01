@@ -70,6 +70,17 @@ class ArchiveTests(unittest.TestCase):
         request(dict(action="test", paths=[str(archive)], password=password, threads=2))
         return archive
 
+    def test_skips_special_files_with_warning(self):
+        (self.source / "pipe").unlink(missing_ok=True)
+        os.mkfifo(self.source / "pipe")
+        for fmt in ("zip", "7z"):
+            archive = self.compress(fmt)
+            events = request(dict(action="list", paths=[str(archive)]))
+            names = [e["entry"]["path"] for e in events if e["event"] == "entry"]
+            self.assertFalse(any(name.endswith("/pipe") for name in names))
+            compress_events = request(dict(action="compress", paths=[str(self.source)], destination=str(self.root / ("again." + fmt)), format=fmt, level=1, threads=1, dictionary_mb=4))
+            self.assertTrue(any(e.get("event") == "warning" for e in compress_events))
+
     def test_escapes_windows_style_source_names(self):
         name = r"D:\logs\ANLINKsdk-message.log.2026-01-28"
         payload = b"unsafe source name\n" * 10000
@@ -83,6 +94,13 @@ class ArchiveTests(unittest.TestCase):
             out = self.root / ("unsafe-" + fmt)
             request(dict(action="extract", paths=[str(archive)], destination=str(out), threads=2))
             self.assertEqual((out / self.source.name / safe_name).read_bytes(), payload)
+        root_file = self.root / "root\nname.txt"
+        root_file.write_text("root newline")
+        for fmt in ("zip", "7z"):
+            archive = self.root / ("root-newline." + fmt)
+            request(dict(action="compress", paths=[str(root_file)], destination=str(archive), format=fmt, level=1, threads=1, dictionary_mb=4))
+            names = [e["entry"]["path"] for e in request(dict(action="list", paths=[str(archive)])) if e["event"] == "entry"]
+            self.assertIn("root%0Aname.txt", names)
 
     def test_zip_round_trip(self): self.round_trip()
     def test_7z_round_trip(self): self.round_trip("7z")
@@ -115,7 +133,7 @@ class ArchiveTests(unittest.TestCase):
         with zipfile.ZipFile(archive) as z:
             self.assertEqual(len(z.namelist()),len(set(z.namelist())))
             self.assertEqual(z.read(self.source.name+"/中文 空格.txt"),(self.source/"中文 空格.txt").read_bytes())
-    def test_preserves_input_links_and_rejects_special_files(self):
+    def test_preserves_input_links(self):
         link = self.source/"link"
         link.symlink_to("中文 空格.txt")
         nested = self.source/"nested-link"
@@ -158,9 +176,6 @@ class ArchiveTests(unittest.TestCase):
             names = [e["entry"]["path"] for e in request(dict(action="list",paths=[str(archive)])) if e["event"] == "entry"]
             self.assertIn(self.source.name+"/absolute-link",names)
         for path in [link,nested,broken,loop,absolute,top]: path.unlink()
-        os.mkfifo(self.source/"pipe")
-        for fmt in ["zip","7z"]:
-            request(dict(action="compress",paths=[str(self.source)],destination=str(self.root/("fifo."+fmt)),format=fmt),success=False)
     def test_zip_unicode_preserves_modified_time(self):
         original = self.source/"中文 空格.txt"
         os.utime(original,(1700000000,1700000000))

@@ -11,7 +11,7 @@
 - 100,200 文件后台 7Z 压缩期间检查到右下角浮动进度弹窗，压缩完成后弹窗自动消失且应用进程退出；弹窗不激活主窗口。
 - ZIP / 7Z 压缩真实测试覆盖普通文件链接、目录链接、失效链接、循环链接和绝对链接；不再因 `.venv`、Conda 等环境中的链接中断。
 - 解压真实测试覆盖安全相对链接、自引用链接、中文密码 ZIP 的原生写入，以及拒绝写入符号链接目录内部的归档条目。
-- `cargo test` 3 项通过；`cargo clippy --all-targets -- -D warnings` 无警告；`python3 scripts/test_cli.py` 33 项通过。
+- `cargo test` 3 项通过；`cargo clippy --all-targets -- -D warnings` 无警告；`python3 scripts/test_cli.py` 35 项通过。
 - AppKit `--self-test` 通过，重新构建的应用脚本自检与代码签名验证通过。
 
 ## 2026-11-27 参考截图的界面与权限快捷设置
@@ -42,8 +42,8 @@
 
 - `cargo test`：3 项路径与链接检查测试。
 - `cargo clippy --all-targets -- -D warnings`：无警告。
-- `python3 scripts/test_cli.py`：34 项真实文件测试通过，包含 Zstandard、中文密码分卷、ZIP 大文件进度 / 取消、重叠输入及特殊文件检查。
-- AppKit 集成自测：压缩按钮、格式 / 模式 / 算法切换、中文密码 7Z / Zstandard ZIP、目录列表、列表重建、搜索、单文件预览提取、解压按钮与异步进程回调、分别压缩批处理（并发启动任务数校验）、Windows 风格源文件名安全转义、自定义排除及日期命名通过。
+- `python3 scripts/test_cli.py`：35 项真实文件测试通过，包含 Zstandard、中文密码分卷、ZIP 大文件进度 / 取消、重叠输入及特殊文件检查。
+- AppKit 集成自测：压缩按钮、格式 / 模式 / 算法切换、中文密码 7Z / Zstandard ZIP、目录列表、列表重建、搜索、单文件预览提取、解压按钮与异步进程回调、分别压缩批处理（并发启动任务数校验）、Windows 风格源文件名安全转义、特殊文件跳过与警告、自定义排除及日期命名通过。
 - 原生渲染：压缩、解压、压缩包、设置、密码本、Finder 服务、关于页已导出并检查。
 - `codesign --verify --deep --strict`：应用及两个工作可执行文件通过签名验证。签名为本地 ad-hoc，不代表公证。
 

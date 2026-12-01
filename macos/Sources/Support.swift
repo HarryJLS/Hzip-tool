@@ -557,7 +557,11 @@ struct ArchiveEntry {
 }
 struct CoreResult {
     let output: URL?; let entries: [ArchiveEntry]; let seconds: Double
-    let error: String?; let kind: String
+    let error: String?; let kind: String; let warnings: [String]
+    init(output: URL?, entries: [ArchiveEntry], seconds: Double, error: String?, kind: String, warnings: [String] = []) {
+        self.output = output; self.entries = entries; self.seconds = seconds
+        self.error = error; self.kind = kind; self.warnings = warnings
+    }
 }
 
 final class CoreRunner {
@@ -588,7 +592,7 @@ final class CoreRunner {
         let data = (try? JSONSerialization.data(withJSONObject: request)) ?? Data()
         input.fileHandleForWriting.write(data); try? input.fileHandleForWriting.close()
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var buffer = Data(), entries: [ArchiveEntry] = []
+            var buffer = Data(), entries: [ArchiveEntry] = [], warnings: [String] = []
             var result: [String:Any] = [:], failure: [String:Any] = [:]
             let stream = output.fileHandleForReading
             while true {
@@ -600,6 +604,8 @@ final class CoreRunner {
                     guard let event = try? JSONSerialization.jsonObject(with: line) as? [String:Any] else { continue }
                     switch event["event"] as? String {
                     case "entry": if let e = event["entry"] as? [String:Any] { entries.append(ArchiveEntry(e)) }
+                    case "warning":
+                        if let message = event["message"] as? String { warnings.append(message) }
                     case "progress":
                         let pct = (event["percent"] as? NSNumber)?.doubleValue ?? 0
                         let message = event["message"] as? String ?? "正在处理…"
@@ -614,7 +620,8 @@ final class CoreRunner {
             let error = failure["message"] as? String ?? (p.terminationStatus != 0 ? "任务未完成（\(p.terminationStatus)）" : nil)
             let path = result["output"] as? String
             let response = CoreResult(output:path.map { URL(fileURLWithPath:$0) }, entries:entries,
-                seconds:result["seconds"] as? Double ?? 0, error:error, kind:failure["kind"] as? String ?? "error")
+                seconds:result["seconds"] as? Double ?? 0, error:error,
+                kind:failure["kind"] as? String ?? "error", warnings:warnings)
             DispatchQueue.main.async { [weak self] in
                 self?.tasks.removeValue(forKey: id)
                 completion(response)

@@ -156,8 +156,9 @@ fn walk_sources(
     paths: &[PathBuf],
     common: &Path,
     mut visit: impl FnMut(PathBuf, String, String, fs::Metadata, Option<PathBuf>) -> Result<()>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let mut queue: Vec<PathBuf> = paths.to_vec();
+    let mut skipped = Vec::new();
     while let Some(path) = queue.pop() {
         if CANCELLED.load(Ordering::Relaxed) {
             return Err("任务已取消".into());
@@ -185,12 +186,20 @@ fn walk_sources(
         let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         let symlink_target = if metadata.file_type().is_symlink() {
             let target = fs::read_link(&path).map_err(|e| e.to_string())?;
-            if target.to_string_lossy().contains(['\0', '\n', '\r']) {
-                return Err(format!("符号链接目标包含不支持的字符：{source_name}"));
+            if target.to_str().is_none()
+                || target.to_string_lossy().contains(['\0', '\n', '\r'])
+            {
+                let message = format!("已跳过无法安全写入归档的符号链接：{source_name}");
+                emit(json!({"event":"warning", "message":message}));
+                skipped.push(source_name);
+                continue;
             }
             Some(target)
         } else if !metadata.is_dir() && !metadata.is_file() {
-            return Err(format!("不支持打包特殊文件：{source_name}"));
+            let message = format!("已跳过特殊文件：{source_name}");
+            emit(json!({"event":"warning", "message":message}));
+            skipped.push(source_name);
+            continue;
         } else {
             if metadata.is_dir() {
                 for child in fs::read_dir(&path).map_err(|e| e.to_string())? {
@@ -201,12 +210,12 @@ fn walk_sources(
         };
         visit(path, source_name, archive_name, metadata, symlink_target)?;
     }
-    Ok(())
+    Ok(skipped)
 }
 
 pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item>> {
     let mut items = Vec::new();
-    walk_sources(
+    let _ = walk_sources(
         r,
         paths,
         common,
@@ -230,15 +239,15 @@ pub fn validate_sources(
     r: &Request,
     paths: &[PathBuf],
     common: &Path,
-) -> Result<Vec<(String, String)>> {
+) -> Result<(Vec<(String, String)>, Vec<String>)> {
     let mut renames = Vec::new();
-    walk_sources(r, paths, common, |_, source_name, archive_name, _, _| {
+    let skipped = walk_sources(r, paths, common, |_, source_name, archive_name, _, _| {
         if source_name != archive_name {
             renames.push((source_name, archive_name));
         }
         Ok(())
     })?;
-    Ok(renames)
+    Ok((renames, skipped))
 }
 
 pub fn rename_entries(

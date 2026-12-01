@@ -741,7 +741,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
                 }; return
             }
             if record && !self.isSelfTesting {
-                self.history.insert(TaskRecord(title:name,action:action,output:result.output?.path ?? "",date:Date(),seconds:result.seconds,success:result.error == nil,message:result.error ?? "完成"),at:0)
+                let message = result.error ?? (result.warnings.isEmpty ? "完成" : "完成，跳过 \(result.warnings.count) 项不支持的内容")
+                self.history.insert(TaskRecord(title:name,action:action,output:result.output?.path ?? "",date:Date(),seconds:result.seconds,success:result.error == nil,message:message),at:0)
             }
             if let error = result.error {
                 if self.activeTasks.isEmpty {
@@ -757,7 +758,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
                     else { self.alert("无法完成操作",error) }
                 }
             } else {
-                if self.activeTasks.isEmpty { self.statusLabel.stringValue = "完成 · \(String(format:"%.2f",result.seconds)) 秒 · \(name)" }
+                if self.activeTasks.isEmpty {
+                    let warning = result.warnings.isEmpty ? "" : "（跳过 \(result.warnings.count) 项不支持的内容）"
+                    self.statusLabel.stringValue = "完成 · \(String(format:"%.2f",result.seconds)) 秒 · \(name)\(warning)"
+                }
                 if let password = request["password"] as? String, !password.isEmpty {
                     if action != "compress" { self.archivePassword = password }
                     if !self.isSelfTesting && self.defaults.bool(forKey:"rememberPasswords"), !PasswordVault.shared.add(password,name:name) {
