@@ -493,7 +493,16 @@ fn compress(r: &Request) -> Result<PathBuf> {
             args.push("-mem=AES256".into());
         }
     }
-    if r.split_mb > 0 {
+    let renames = if r.format == "7z" {
+        native_zip::validate_sources(r, &paths, &common)?
+    } else {
+        Vec::new()
+    };
+    // 7-Zip's split volumes cannot be renamed in place. Build an unsplit
+    // archive first when a safe-name migration is needed, then split the
+    // finished bytes into the same raw .001 volume format.
+    let manual_split = r.format == "7z" && r.split_mb > 0 && !renames.is_empty();
+    if r.split_mb > 0 && !manual_split {
         args.push(format!("-v{}m", r.split_mb));
     }
     for pattern in &r.excludes {
@@ -523,13 +532,19 @@ fn compress(r: &Request) -> Result<PathBuf> {
             native_zip::split(&output, r.split_mb)?;
         }
     } else {
-        // Preflight unsafe names and special files, while allowing symlinks.
-        // 7-Zip is told to store links instead of traversing them.
-        native_zip::validate_sources(r, &paths, &common)?;
+        // 7-Zip initially stores the original filesystem names, then renames
+        // any path that needs escaping before the finished archive is
+        // published. This also runs after a manual split is deferred.
         run(&args, Some(&common), &r.password, |line| {
             progress(line, &mut last, &mut timer);
             Ok(())
         })?;
+        if !renames.is_empty() {
+            native_zip::rename_entries(&output, &renames, &r.password)?;
+        }
+        if manual_split {
+            native_zip::split(&output, r.split_mb)?;
+        }
     }
     let mut outputs: Vec<_> = fs::read_dir(&stage.0)
         .map_err(|e| e.to_string())?

@@ -94,6 +94,25 @@ fn matches(pattern: &str, name: &str) -> bool {
     state[chars.len()]
 }
 
+/// Archive entry names use `/` as the separator. Escape characters that
+/// archive consumers may interpret as a Windows drive or path separator, and
+/// escape `%` so the mapping remains reversible and collision-free.
+fn safe_archive_name(name: &str) -> String {
+    let mut output = String::with_capacity(name.len());
+    for character in name.chars() {
+        match character {
+            '%' => output.push_str("%25"),
+            ':' => output.push_str("%3A"),
+            '\\' => output.push_str("%5C"),
+            '\n' => output.push_str("%0A"),
+            '\r' => output.push_str("%0D"),
+            '\0' => output.push_str("%00"),
+            _ => output.push(character),
+        }
+    }
+    output
+}
+
 fn zip_time(metadata: &fs::Metadata) -> zip::DateTime {
     let seconds = metadata
         .modified()
@@ -136,41 +155,42 @@ fn walk_sources(
     r: &Request,
     paths: &[PathBuf],
     common: &Path,
-    mut visit: impl FnMut(PathBuf, String, fs::Metadata, Option<PathBuf>) -> Result<()>,
+    mut visit: impl FnMut(PathBuf, String, String, fs::Metadata, Option<PathBuf>) -> Result<()>,
 ) -> Result<()> {
     let mut queue: Vec<PathBuf> = paths.to_vec();
     while let Some(path) = queue.pop() {
         if CANCELLED.load(Ordering::Relaxed) {
             return Err("任务已取消".into());
         }
-        let name = path
+        let source_name = path
             .strip_prefix(common)
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .into_owned();
         if r.excludes.iter().any(|pattern| {
             if pattern.contains('/') {
-                matches(pattern, &name)
+                matches(pattern, &source_name)
             } else {
-                name.split('/').any(|part| matches(pattern, part))
+                source_name.split('/').any(|part| matches(pattern, part))
             }
         }) {
             continue;
         }
-        if !safe_member(&name) {
+        let archive_name = safe_archive_name(&source_name);
+        if !safe_member(&archive_name) {
             return Err(format!(
-                "不支持打包不安全的文件路径：{name}。文件名中的 : 或 \\ 会被部分解压工具当作盘符或路径分隔符，请重命名该文件/文件夹，或添加排除规则。"
+                "不支持打包不安全的文件路径：{source_name}。请重命名该文件/文件夹，或添加排除规则。"
             ));
         }
         let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         let symlink_target = if metadata.file_type().is_symlink() {
             let target = fs::read_link(&path).map_err(|e| e.to_string())?;
             if target.to_string_lossy().contains(['\0', '\n', '\r']) {
-                return Err(format!("符号链接目标包含不支持的字符：{name}"));
+                return Err(format!("符号链接目标包含不支持的字符：{source_name}"));
             }
             Some(target)
         } else if !metadata.is_dir() && !metadata.is_file() {
-            return Err(format!("不支持打包特殊文件：{name}"));
+            return Err(format!("不支持打包特殊文件：{source_name}"));
         } else {
             if metadata.is_dir() {
                 for child in fs::read_dir(&path).map_err(|e| e.to_string())? {
@@ -179,28 +199,67 @@ fn walk_sources(
             }
             None
         };
-        visit(path, name, metadata, symlink_target)?;
+        visit(path, source_name, archive_name, metadata, symlink_target)?;
     }
     Ok(())
 }
 
 pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item>> {
     let mut items = Vec::new();
-    walk_sources(r, paths, common, |path, name, metadata, symlink_target| {
-        items.push(Item {
-            path,
-            name,
-            metadata,
-            symlink_target,
-        });
-        Ok(())
-    })?;
+    walk_sources(
+        r,
+        paths,
+        common,
+        |path, _, archive_name, metadata, symlink_target| {
+            items.push(Item {
+                path,
+                name: archive_name,
+                metadata,
+                symlink_target,
+            });
+            Ok(())
+        },
+    )?;
     items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
 }
 
-pub fn validate_sources(r: &Request, paths: &[PathBuf], common: &Path) -> Result<()> {
-    walk_sources(r, paths, common, |_, _, _, _| Ok(()))
+/// Preflight sources and return the archive-name mappings needed after the
+/// 7-Zip worker has created an archive from the original filesystem names.
+pub fn validate_sources(
+    r: &Request,
+    paths: &[PathBuf],
+    common: &Path,
+) -> Result<Vec<(String, String)>> {
+    let mut renames = Vec::new();
+    walk_sources(r, paths, common, |_, source_name, archive_name, _, _| {
+        if source_name != archive_name {
+            renames.push((source_name, archive_name));
+        }
+        Ok(())
+    })?;
+    Ok(renames)
+}
+
+pub fn rename_entries(
+    archive: &Path,
+    renames: &[(String, String)],
+    password: &str,
+) -> Result<()> {
+    for (source_name, archive_name) in renames {
+        let mut args = vec!["rn".into(), "-y".into(), "-sccUTF-8".into()];
+        if !password.is_empty() {
+            args.push("-p".into());
+        }
+        args.extend([
+            "--".into(),
+            archive.to_string_lossy().into(),
+            source_name.clone(),
+            archive_name.clone(),
+        ]);
+        run(&args, None, password, |_| Ok(()))?;
+    }
+    Ok(())
 }
 
 pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) -> Result<()> {

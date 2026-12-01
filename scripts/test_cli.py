@@ -70,6 +70,20 @@ class ArchiveTests(unittest.TestCase):
         request(dict(action="test", paths=[str(archive)], password=password, threads=2))
         return archive
 
+    def test_escapes_windows_style_source_names(self):
+        name = r"D:\logs\ANLINKsdk-message.log.2026-01-28"
+        payload = b"unsafe source name\n" * 10000
+        (self.source / name).write_bytes(payload)
+        safe_name = "D%3A%5Clogs%5CANLINKsdk-message.log.2026-01-28"
+        for fmt in ("zip", "7z"):
+            archive = self.compress(fmt, split_mb=1 if fmt == "7z" else 0)
+            entries = request(dict(action="list", paths=[str(archive)]))
+            names = [e["entry"]["path"] for e in entries if e["event"] == "entry"]
+            self.assertIn(self.source.name + "/" + safe_name, names)
+            out = self.root / ("unsafe-" + fmt)
+            request(dict(action="extract", paths=[str(archive)], destination=str(out), threads=2))
+            self.assertEqual((out / self.source.name / safe_name).read_bytes(), payload)
+
     def test_zip_round_trip(self): self.round_trip()
     def test_7z_round_trip(self): self.round_trip("7z")
     def test_zip_ascii_password(self): self.round_trip(password="test-password!123")
