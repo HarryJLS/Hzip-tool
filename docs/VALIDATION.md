@@ -4,6 +4,14 @@
 
 2026-11-24 复查与优化后的功能核对、算法来源和五类数据前后对比见 [REVIEW.md](REVIEW.md)。
 
+## 2026-12-01 符号链接兼容修复
+
+- 真实 Finder URL 启动测试：在首次引导仍待显示的状态下，目录后台生成 ZIP，启动后与完成后均无应用窗口，首次引导未被消费，任务结束后进程退出；普通启动仍会显示主窗口。Finder 请求测试确认普通压缩/解压归入后台，自定义、加密、预览和打开应用保留前台界面。
+- ZIP / 7Z 压缩真实测试覆盖普通文件链接、目录链接、失效链接、循环链接和绝对链接；不再因 `.venv`、Conda 等环境中的链接中断。
+- 解压真实测试覆盖安全相对链接、自引用链接、中文密码 ZIP 的原生写入，以及拒绝写入符号链接目录内部的归档条目。
+- `cargo test` 3 项通过；`cargo clippy --all-targets -- -D warnings` 无警告；`python3 scripts/test_cli.py` 33 项通过。
+- AppKit `--self-test` 通过，重新构建的应用脚本自检与代码签名验证通过。
+
 ## 2026-11-27 参考截图的界面与权限快捷设置
 
 根据用户提供的三个配置页面截图，以及 [访达扩展](https://www.aodo365.com/finderfastzip.html)、[云盘菜单](https://www.aodo365.com/icloudfastzip.html)、[空格预览](https://www.aodo365.com/sys-nd/248.html) 文档调整原生界面。

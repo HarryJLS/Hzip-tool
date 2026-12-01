@@ -4,7 +4,7 @@
 
 支持 **macOS 13 及以上**，提供 Apple Silicon 和 Intel 两种安装包。
 
-1.0.1 新增可调宽度侧栏与侧栏拖窗，统一淡蓝玻璃界面和淡绿进度样式。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+1.0.2 修复 Python / Conda 等环境中的符号链接压缩失败，并让访达右键普通压缩和自动解压静默完成后台执行。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 下载与安装
 
@@ -38,7 +38,7 @@
 
 ```sh
 cd ~/Downloads
-shasum -a 256 Hzip-tool-1.0.0-macOS-arm64.dmg
+shasum -a 256 Hzip-tool-1.0.2-macOS-arm64.dmg
 ```
 
 将输出与 `SHA256SUMS.txt` 中该文件的值比较。下载了全部四个安装包时，也可以运行 `shasum -a 256 -c SHA256SUMS.txt` 一次校验全部文件。
@@ -57,6 +57,7 @@ shasum -a 256 Hzip-tool-1.0.0-macOS-arm64.dmg
 | 功能 | 实现 |
 | --- | --- |
 | ZIP / 7Z 压缩 | 文件、文件夹、批量添加、保留目录结构 |
+| 符号链接 | ZIP / 7Z 保留文件、目录、失效及循环链接；解压支持安全相对链接 |
 | 四种模式 | 快速打包（Store）、快速、标准、极限 |
 | ZIP 算法 | 默认 Deflate；可选 Zstandard，兼顾速度与压缩率 |
 | 加密 | AES-256；支持中文与 emoji 密码；7Z 支持文件名加密 |
@@ -68,6 +69,7 @@ shasum -a 256 Hzip-tool-1.0.0-macOS-arm64.dmg
 | 空格预览 | 仅临时解压选中的文件，再交给系统 Quick Look |
 | 密码本 | 本机钥匙串存储；可选成功后保存、自动尝试已保存密码 |
 | Finder 右键菜单与服务 | 压缩、分别压缩、打包、加密、自定义、解压、解压后移到废纸篓、预览；独立访达扩展使用应用图标 |
+| 后台右键任务 | 普通压缩、打包、分别压缩和自动解压静默完成，不打开主窗口或自动弹出配置引导 |
 | 文件规则 | 排除系统隐藏文件、自定义通配符规则、添加日期 |
 | 操作反馈 | 进度、取消、错误提示、完成后打开目录、最近 100 次记录 |
 | 提示与引导 | 首次引导可稍后设置或关闭自动提示；权限帮助、成功弹窗、完成提示音分别设置 |
@@ -116,12 +118,12 @@ shasum -a 256 Hzip-tool-1.0.0-macOS-arm64.dmg
 维护者修改 `VERSION` 为新的三段版本号，提交并推送代码，然后推送对应的 `v` 标签。例如发布下一个版本：
 
 ```sh
-# 例如在 1.0.0 之后发布 1.0.1，先修改 VERSION 并提交本次版本改动
+# 例如在 1.0.1 之后发布 1.0.2，先修改 VERSION 并提交本次版本改动
 git add VERSION
-git commit -m "chore: release 1.0.1"
+git commit -m "chore: release 1.0.2"
 git push origin main
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 标签触发流水线后，只有两个架构的全部测试与打包均通过，才会自动创建 GitHub Release，上传四个安装包和 `SHA256SUMS.txt`。正式 Release 文件不受 Actions 产物 30 天保留期影响，公开仓库的用户可直接下载，无需登录 GitHub。
@@ -149,7 +151,7 @@ open "build/Hzip-tool.app"
 ./scripts/package.sh
 ```
 
-安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.0-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
+安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.2-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
 
 完整验证命令：
 

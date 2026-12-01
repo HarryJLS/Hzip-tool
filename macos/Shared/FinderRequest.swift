@@ -8,6 +8,14 @@ struct FinderRequest {
         "custom", "extract", "extract-current", "extract-trash",
         "extract-current-trash", "preview", "password", "show",
     ]
+    static let backgroundCommands: Set<String> = [
+        "zip", "7z", "pack-zip", "pack-7z", "separate-zip", "separate-7z",
+        "separate-pack-zip", "separate-pack-7z", "extract", "extract-current",
+        "extract-trash", "extract-current-trash",
+    ]
+    static func runsInBackground(_ command: String) -> Bool {
+        backgroundCommands.contains(command)
+    }
     let command: String
     let urls: [URL]
 

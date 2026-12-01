@@ -115,6 +115,8 @@ pub fn process(
             modified: String::new(),
             link: !unsafe { archive_entry_symlink(raw) }.is_null()
                 || !unsafe { archive_entry_hardlink(raw) }.is_null(),
+            symlink_target: None,
+            hard_link: false,
         };
         if !safe_member(&entry.path)
             || entry.link

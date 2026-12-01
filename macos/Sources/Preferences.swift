@@ -17,7 +17,7 @@ extension AppDelegate {
     }
     func showCompletion(_ result: CoreResult, name: String, action: String) {
         guard window.attachedSheet == nil else { return }
-        window.makeKeyAndOrderFront(nil)
+        presentWindow()
         let alert = NSAlert(); alert.messageText = action == "compress" ? "压缩完成" : "解压完成"
         alert.informativeText = name+"\n耗时 "+String(format:"%.2f",result.seconds)+" 秒"+(result.output.map { "\n\n"+$0.path } ?? "")
         alert.addButton(withTitle:"完成")

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
@@ -50,6 +50,10 @@ struct Entry {
     modified: String,
     #[serde(skip)]
     link: bool,
+    #[serde(skip)]
+    symlink_target: Option<String>,
+    #[serde(skip)]
+    hard_link: bool,
 }
 
 fn emit(value: serde_json::Value) {
@@ -180,6 +184,13 @@ fn safe_member(name: &str) -> bool {
 fn entry(record: &HashMap<String, String>) -> Option<Entry> {
     let path = record.get("Path")?.clone();
     let attrs = record.get("Attributes").cloned().unwrap_or_default();
+    let symlink_target = record
+        .get("Symbolic Link")
+        .filter(|target| !target.is_empty())
+        .cloned();
+    let hard_link = record
+        .get("Hard Link")
+        .is_some_and(|target| !target.is_empty());
     Some(Entry {
         path,
         size: record.get("Size").and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -191,9 +202,68 @@ fn entry(record: &HashMap<String, String>) -> Option<Entry> {
         encrypted: record.get("Encrypted").is_some_and(|s| s == "+"),
         modified: record.get("Modified").cloned().unwrap_or_default(),
         link: attrs.split_whitespace().any(|s| s.starts_with('l'))
-            || record.get("Symbolic Link").is_some_and(|s| !s.is_empty())
-            || record.get("Hard Link").is_some_and(|s| !s.is_empty()),
+            || symlink_target.is_some()
+            || hard_link,
+        symlink_target,
+        hard_link,
     })
+}
+
+fn validate_archive_links(entries: &[Entry]) -> Result<()> {
+    let mut links = HashSet::new();
+    let mut paths = HashSet::new();
+    for entry in entries {
+        if !safe_member(&entry.path) {
+            return Err(format!("不安全的归档路径：{}", entry.path));
+        }
+        if !paths.insert(entry.path.as_str()) {
+            return Err(format!("归档包含重复路径：{}", entry.path));
+        }
+        if entry.hard_link {
+            return Err(format!("暂不支持解压硬链接：{}", entry.path));
+        }
+        if let Some(target) = &entry.symlink_target {
+            if !safe_link_target(&entry.path, target) {
+                return Err(format!("不安全的符号链接目标：{}", entry.path));
+            }
+            links.insert(entry.path.as_str());
+        }
+    }
+    // A later archive member must not be written through an earlier symlink.
+    for entry in entries {
+        for ancestor in Path::new(&entry.path).ancestors().skip(1) {
+            if let Some(ancestor) = ancestor.to_str()
+                && links.contains(ancestor)
+            {
+                return Err(format!("归档条目不能写入符号链接目录内部：{}", entry.path));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn safe_link_target(name: &str, target: &str) -> bool {
+    if target.is_empty() || target.contains(['\0', '\n', '\r']) {
+        return false;
+    }
+    let mut depth = Path::new(name)
+        .parent()
+        .map(|parent| {
+            parent
+                .components()
+                .filter(|part| matches!(part, Component::Normal(_)))
+                .count()
+        })
+        .unwrap_or(0);
+    for component in Path::new(target).components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 fn listing(r: &Request, archive: &Path, publish: bool) -> Result<Vec<Entry>> {
@@ -297,7 +367,26 @@ fn check_path(path: &Path) -> Result<PathBuf> {
     if path.to_string_lossy().contains(['\n', '\r', '\0']) {
         return Err("文件路径不能包含换行符".into());
     }
-    fs::canonicalize(path).map_err(|e| format!("无法读取 {}：{e}", path.display()))
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    fs::symlink_metadata(&normalized)
+        .map_err(|e| format!("无法读取 {}：{e}", normalized.display()))?;
+    Ok(normalized)
 }
 
 fn common_parent(paths: &[PathBuf]) -> Result<PathBuf> {
@@ -341,15 +430,6 @@ fn compress(r: &Request) -> Result<PathBuf> {
     {
         return Err("目标压缩包已存在，请更改名称".into());
     }
-    for path in &r.paths {
-        if fs::symlink_metadata(path)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(format!("不支持打包符号链接：{}", path.display()));
-        }
-    }
     let mut paths: Vec<_> = r
         .paths
         .iter()
@@ -371,11 +451,13 @@ fn compress(r: &Request) -> Result<PathBuf> {
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let real_parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
     // Resolve aliases such as /var -> /private/var and symlinked directories.
-    if paths
-        .iter()
-        .any(|p| p.is_dir() && real_parent.starts_with(p))
-    {
-        return Err("压缩包不能保存到正在压缩的文件夹内部".into());
+    for path in &paths {
+        if let Ok(real_path) = fs::canonicalize(path)
+            && real_path.is_dir()
+            && real_parent.starts_with(&real_path)
+        {
+            return Err("压缩包不能保存到正在压缩的文件夹内部".into());
+        }
     }
     let stage = staging(parent)?;
     let name = r.destination.file_name().ok_or("压缩包名称无效")?;
@@ -396,6 +478,7 @@ fn compress(r: &Request) -> Result<PathBuf> {
             format!("-md={}m", r.dictionary_mb.clamp(1, 32)),
             "-mmemuse=256m".into(),
             format!("-ms={}", if r.solid { "on" } else { "off" }),
+            "-snl".into(),
         ]);
         if r.header_encryption {
             args.push("-mhe=on".into());
@@ -437,8 +520,8 @@ fn compress(r: &Request) -> Result<PathBuf> {
             native_zip::split(&output, r.split_mb)?;
         }
     } else {
-        // Apply the same path/link checks as ZIP before asking 7-Zip to pack.
-        // Otherwise we could create archives that our own extractor refuses.
+        // Preflight unsafe names and special files, while allowing symlinks.
+        // 7-Zip is told to store links instead of traversing them.
         native_zip::collect(r, &paths, &common)?;
         run(&args, Some(&common), &r.password, |line| {
             progress(line, &mut last, &mut timer);
@@ -474,14 +557,7 @@ fn extract(r: &Request, archive: &Path) -> Result<PathBuf> {
         return extract_tar_stream(r, archive);
     }
     let entries = listing(r, archive, false)?;
-    for e in &entries {
-        if !safe_member(&e.path) || e.link {
-            return Err(format!(
-                "为避免写入目标目录外部，拒绝不安全路径或链接：{}",
-                e.path
-            ));
-        }
-    }
+    validate_archive_links(&entries)?;
     if r.action == "preview" {
         let selected = entries
             .iter()
@@ -508,6 +584,9 @@ fn extract(r: &Request, archive: &Path) -> Result<PathBuf> {
         "x".into(),
         "-y".into(),
         "-aos".into(),
+        // Link targets and archive descendants are validated before extraction,
+        // so allow safe self-referential links such as `loop -> .`.
+        "-snld20".into(),
         "-bsp1".into(),
         "-sccUTF-8".into(),
         format!("-mmt={}", r.threads.clamp(1, 8)),
@@ -740,7 +819,18 @@ mod tests {
         let record = HashMap::from([
             ("Path".into(), "a".into()),
             ("Attributes".into(), "A lrwxr-xr-x".into()),
+            ("Symbolic Link".into(), "b".into()),
         ]);
-        assert!(entry(&record).unwrap().link);
+        let entry = entry(&record).unwrap();
+        assert!(entry.link);
+        assert_eq!(entry.symlink_target.as_deref(), Some("b"));
+    }
+    #[test]
+    fn accepts_only_links_that_stay_inside_archive() {
+        assert!(safe_link_target("folder/link", "../target"));
+        assert!(safe_link_target("link", "folder/target"));
+        assert!(!safe_link_target("folder/link", "../../outside"));
+        assert!(!safe_link_target("link", "/tmp/outside"));
+        assert!(!safe_link_target("link", ""));
     }
 }

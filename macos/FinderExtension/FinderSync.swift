@@ -56,7 +56,9 @@ final class HzipFinderSync: FIFinderSync {
         let url = FinderRequest(command:command,urls:urls).url
         // Target the containing app explicitly when a development copy also exists.
         let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        NSWorkspace.shared.open([url],withApplicationAt:app,configuration:NSWorkspace.OpenConfiguration()) { _, error in
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = !FinderRequest.runsInBackground(command)
+        NSWorkspace.shared.open([url],withApplicationAt:app,configuration:configuration) { _, error in
             if let error = error { NSLog("Hzip-tool Finder command could not open the app: %@",error.localizedDescription) }
         }
     }

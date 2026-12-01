@@ -262,6 +262,7 @@ extension AppDelegate {
                     }
                 }
                 stage = 7; self.application(NSApp,open:[FinderRequest(command:"separate-zip",urls:sources).url])
+                requireSelfTest(self.runner.busy && !self.window.isVisible && !self.shouldShowSetup)
             default:
                 let date = DateFormatter(); date.dateFormat = "yyyy-MM-dd"
                 requireSelfTest(result.output!.lastPathComponent.contains(date.string(from:Date())))

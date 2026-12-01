@@ -27,6 +27,9 @@ import Foundation
         precondition(multiple.contains { $0.command == "separate-pack-7z" })
         precondition(FinderMenuEntry.entries(for:[]).isEmpty)
         precondition((single+multiple+FinderMenuEntry.entries(for:archives)).allSatisfy { FinderRequest.commands.contains($0.command) })
+        precondition(FinderRequest.runsInBackground("zip") && FinderRequest.runsInBackground("extract-current"))
+        precondition(!FinderRequest.runsInBackground("custom") && !FinderRequest.runsInBackground("encrypt-zip"))
+        precondition(!FinderRequest.runsInBackground("preview") && !FinderRequest.runsInBackground("show"))
         print("Finder commands: filenames round-trip, malformed requests rejected, single/multiple/archive menus passed.")
     }
 }

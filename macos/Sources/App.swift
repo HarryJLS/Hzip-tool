@@ -55,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     var startButton: ActionButton?, summary: NSTextField?, archiveStatus: NSTextField?
     var previewURL: URL?, previewDirectories: [URL] = []
     var pendingOpen: [URL] = []
+    var suppressAutomaticSetup = false
+    var backgroundFinderRequest = false
     var isSelfTesting = false
     var operationObserver: ((CoreResult) -> Void)?
     var format = "zip", mode = 1, destination: URL?, archivePassword = ""
@@ -109,14 +111,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         root.onLayout = { [weak self] in self?.layout() }
         buildMenu(); NSApp.servicesProvider = self; NSUpdateDynamicServices()
         NSApp.applicationIconImage = makeLogo(size:256)
-        layout(); render(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
+        layout(); render()
         let args = CommandLine.arguments.contains("--render-preview") || CommandLine.arguments.contains("--self-test") ? [] : CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }.map { URL(fileURLWithPath:$0) }
         let urls = pendingOpen + args; pendingOpen = []
         if !urls.isEmpty { acceptFiles(urls) }
-        if shouldShowSetup {
-            DispatchQueue.main.async { [weak self] in self?.showSetup() }
+        // URL-scheme launches are delivered after the initial run-loop turn.
+        // Give a Finder request time to mark itself as background before the
+        // normal app-launch window and setup guide can appear.
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.4) { [weak self] in
+            guard let self = self else { return }
+            if self.backgroundFinderRequest {
+                self.window.orderOut(nil)
+                self.finishBackgroundWorkIfNeeded()
+                return
+            }
+            self.presentWindow()
+            if self.shouldShowSetup { self.showSetup() }
         }
         startUpdateChecks()
+    }
+
+    func presentWindow(activate: Bool = true) {
+        backgroundFinderRequest = false
+        window.makeKeyAndOrderFront(nil)
+        if activate { NSApp.activate(ignoringOtherApps:true) }
     }
 
     func resizeSidebar(to value: CGFloat) {
@@ -621,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         }
     }
     func askPassword(_ name: String, completion: @escaping (String?) -> Void) {
-        window.makeKeyAndOrderFront(nil)
+        presentWindow()
         let a = NSAlert(); a.messageText = "请输入压缩包密码"; a.informativeText = name
         a.addButton(withTitle:"继续"); a.addButton(withTitle:"取消")
         let p = NSSecureTextField(frame:NSRect(x:0,y:0,width:320,height:28)); p.placeholderString = "密码"; a.accessoryView = p
@@ -629,7 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         a.beginSheetModal(for:window) { response in completion(response == .alertFirstButtonReturn ? p.stringValue : nil) }
     }
     func alert(_ title: String, _ message: String) {
-        window.makeKeyAndOrderFront(nil)
+        presentWindow()
         let a = NSAlert(); a.messageText = title; a.informativeText = message; a.addButton(withTitle:"好"); a.beginSheetModal(for:window)
     }
 
@@ -729,19 +747,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     }
 
     func application(_ sender: NSApplication, open urls: [URL]) {
+        if urls.contains(where:{ $0.scheme == "hzip-tool" }) { suppressAutomaticSetup = true }
         for url in urls where url.scheme == "hzip-tool" {
             guard let request = FinderRequest(url:url) else { alert("无法执行右键操作","菜单请求无效，请重新选择文件后重试。"); continue }
             if let message = handleArchiveCommand(request.command,urls:request.urls) { alert("无法执行右键操作",message) }
         }
         let files = urls.filter(\.isFileURL)
-        if !files.isEmpty { if window == nil { pendingOpen += files } else { acceptFiles(files) } }
+        if !files.isEmpty { if window == nil { pendingOpen += files } else { presentWindow(); acceptFiles(files) } }
     }
     @objc func receiveFinderURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword:AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string:text) else { return }
         application(NSApp,open:[url])
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { window.makeKeyAndOrderFront(nil); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { presentWindow(); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         updateTimer?.invalidate(); updateCheckTimer?.invalidate()
         if case .installing = updater.state {} else { updater.cancel() }
@@ -758,13 +777,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     @objc func archiveService(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         var urls = pasteboard.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
         if urls.isEmpty, let paths = pasteboard.propertyList(forType:NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String] { urls = paths.map { URL(fileURLWithPath:$0) } }
+        suppressAutomaticSetup = true
         if let message = handleArchiveCommand(userData ?? "custom",urls:urls) { error.pointee = message as NSString }
     }
     @discardableResult func handleArchiveCommand(_ command: String, urls: [URL]) -> String? {
         guard FinderRequest.commands.contains(command) else { return "无法识别此右键操作。" }
         guard !runner.busy else { return "当前有任务正在进行，请完成后重试。" }
         guard command == "show" || (!urls.isEmpty && urls.allSatisfy(\.isFileURL)) else { return "没有可处理的文件。" }
-        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
+        if FinderRequest.runsInBackground(command) {
+            backgroundFinderRequest = true
+            dismissSetup(markSeen:false)
+            window.orderOut(nil)
+        } else {
+            presentWindow()
+        }
         if command == "show" { return nil }
         if command == "preview" { archive = urls[0]; archivePassword = ""; entries = []; navigate("archive"); loadArchive(); return nil }
         if command == "password" { navigate("passwords"); addPassword(); return nil }

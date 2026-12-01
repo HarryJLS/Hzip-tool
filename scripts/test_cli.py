@@ -5,6 +5,7 @@ import lzma
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import struct
 import tarfile
@@ -73,6 +74,12 @@ class ArchiveTests(unittest.TestCase):
     def test_7z_round_trip(self): self.round_trip("7z")
     def test_zip_ascii_password(self): self.round_trip(password="test-password!123")
     def test_zip_unicode_password(self): self.round_trip(password="中文密码🔐123")
+    def test_zip_unicode_password_preserves_links(self):
+        link = self.source/"unicode-password-link"
+        link.symlink_to("中文 空格.txt")
+        self.round_trip(password="中文密码🔐123")
+        restored = self.root/"restored"/self.source.name/link.name
+        self.assertEqual(os.readlink(restored),"中文 空格.txt")
     def test_zstd_zip_round_trip(self):
         archive = self.round_trip(zip_method="zstd")
         with zipfile.ZipFile(archive) as z:
@@ -94,13 +101,49 @@ class ArchiveTests(unittest.TestCase):
         with zipfile.ZipFile(archive) as z:
             self.assertEqual(len(z.namelist()),len(set(z.namelist())))
             self.assertEqual(z.read(self.source.name+"/中文 空格.txt"),(self.source/"中文 空格.txt").read_bytes())
-    def test_rejects_input_links_and_special_files(self):
+    def test_preserves_input_links_and_rejects_special_files(self):
         link = self.source/"link"
-        link.symlink_to(self.source/"中文 空格.txt")
+        link.symlink_to("中文 空格.txt")
+        nested = self.source/"nested-link"
+        nested.symlink_to("nested")
+        broken = self.source/"broken"
+        broken.symlink_to("missing-target")
+        loop = self.source/"loop"
+        loop.symlink_to(".")
         for fmt in ["zip","7z"]:
-            for paths in [[str(self.source)],[str(link)]]:
-                request(dict(action="compress",paths=paths,destination=str(self.root/("unsafe."+fmt)),format=fmt),success=False)
-        link.unlink()
+            archive = self.root/("links."+fmt)
+            request(dict(action="compress",paths=[str(self.source)],destination=str(archive),format=fmt))
+            entries = request(dict(action="list",paths=[str(archive)]))
+            names = [e["entry"]["path"] for e in entries if e["event"] == "entry"]
+            for name in ["link","nested-link","broken","loop"]:
+                self.assertIn(self.source.name+"/"+name,names)
+            if fmt == "zip":
+                with zipfile.ZipFile(archive) as z:
+                    info = z.getinfo(self.source.name+"/link")
+                    self.assertEqual(stat.S_IFMT(info.external_attr >> 16),stat.S_IFLNK)
+                    self.assertEqual(z.read(info),"中文 空格.txt".encode())
+            out = self.root/("links-out-"+fmt)
+            request(dict(action="extract",paths=[str(archive)],destination=str(out)))
+            restored = out/self.source.name
+            self.assertEqual(os.readlink(restored/"link"),"中文 空格.txt")
+            self.assertEqual(os.readlink(restored/"nested-link"),"nested")
+            self.assertEqual(os.readlink(restored/"broken"),"missing-target")
+            self.assertEqual(os.readlink(restored/"loop"),".")
+        top = self.root/"selected-link"
+        top.symlink_to("资料 文件夹/中文 空格.txt")
+        archive = self.root/"selected-link.zip"
+        request(dict(action="compress",paths=[str(top)],destination=str(archive),format="zip"))
+        out = self.root/"selected-link-out"
+        request(dict(action="extract",paths=[str(archive)],destination=str(out)))
+        self.assertEqual(os.readlink(out/"selected-link"),"资料 文件夹/中文 空格.txt")
+        absolute = self.source/"absolute-link"
+        absolute.symlink_to((self.source/"中文 空格.txt").resolve())
+        for fmt in ["zip","7z"]:
+            archive = self.root/("absolute-links."+fmt)
+            request(dict(action="compress",paths=[str(self.source)],destination=str(archive),format=fmt))
+            names = [e["entry"]["path"] for e in request(dict(action="list",paths=[str(archive)])) if e["event"] == "entry"]
+            self.assertIn(self.source.name+"/absolute-link",names)
+        for path in [link,nested,broken,loop,absolute,top]: path.unlink()
         os.mkfifo(self.source/"pipe")
         for fmt in ["zip","7z"]:
             request(dict(action="compress",paths=[str(self.source)],destination=str(self.root/("fifo."+fmt)),format=fmt),success=False)
@@ -164,11 +207,12 @@ class ArchiveTests(unittest.TestCase):
         request(dict(action="extract",paths=[str(archive)],destination=str(self.root/"out")),success=False)
         self.assertFalse((self.root/"escape.txt").exists())
 
-    def test_rejects_symlinks(self):
+    def test_rejects_archived_children_under_symlink(self):
         archive = self.root/"link.zip"
         with zipfile.ZipFile(archive,"w") as z:
-            info = zipfile.ZipInfo("link"); info.create_system = 3; info.external_attr = 0o120777 << 16
-            z.writestr(info,"/tmp")
+            info = zipfile.ZipInfo("folder/link"); info.create_system = 3; info.external_attr = 0o120777 << 16
+            z.writestr(info,"../../outside")
+            z.writestr("folder/link/escape.txt","escape")
         request(dict(action="extract",paths=[str(archive)],destination=str(self.root/"out")),success=False)
 
     def test_tar_and_stream_formats(self):

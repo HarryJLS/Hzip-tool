@@ -50,7 +50,7 @@ struct FileAccessRecovery {
 extension AppDelegate {
     var needsSetup: Bool { defaults.bool(forKey:"showSetupAtLaunch") && !defaults.bool(forKey:"hasSeenSetup") }
     var shouldShowSetup: Bool {
-        !isSelfTesting && needsSetup &&
+        !isSelfTesting && !suppressAutomaticSetup && needsSetup &&
         !CommandLine.arguments.contains { ["--self-test","--render-preview","--diagnostics"].contains($0) }
     }
     var installedInApplications: Bool {

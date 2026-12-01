@@ -5,6 +5,13 @@ use std::io::BufWriter;
 use std::os::unix::fs::PermissionsExt;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+pub struct Item {
+    path: PathBuf,
+    name: String,
+    metadata: fs::Metadata,
+    symlink_target: Option<PathBuf>,
+}
+
 pub fn is_zip(path: &Path) -> bool {
     let mut header = [0; 4];
     fs::File::open(path)
@@ -125,11 +132,7 @@ fn system_time(time: zip::DateTime) -> Option<SystemTime> {
     }
 }
 
-pub fn collect(
-    r: &Request,
-    paths: &[PathBuf],
-    common: &Path,
-) -> Result<Vec<(PathBuf, String, fs::Metadata)>> {
+pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item>> {
     let mut queue: Vec<PathBuf> = paths.to_vec();
     let mut items = Vec::new();
     while let Some(path) = queue.pop() {
@@ -155,22 +158,36 @@ pub fn collect(
         }
         let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if metadata.file_type().is_symlink() {
-            return Err(format!("不支持打包符号链接：{name}"));
-        }
-        if !metadata.is_dir() && !metadata.is_file() {
-            return Err(format!("不支持打包特殊文件：{name}"));
-        }
-        if metadata.is_dir() {
-            for child in fs::read_dir(&path).map_err(|e| e.to_string())? {
-                queue.push(child.map_err(|e| e.to_string())?.path());
+            let target = fs::read_link(&path).map_err(|e| e.to_string())?;
+            if target.to_string_lossy().contains(['\0', '\n', '\r']) {
+                return Err(format!("符号链接目标包含不支持的字符：{name}"));
             }
+            items.push(Item {
+                path,
+                name,
+                metadata,
+                symlink_target: Some(target),
+            });
+        } else if !metadata.is_dir() && !metadata.is_file() {
+            return Err(format!("不支持打包特殊文件：{name}"));
+        } else {
+            if metadata.is_dir() {
+                for child in fs::read_dir(&path).map_err(|e| e.to_string())? {
+                    queue.push(child.map_err(|e| e.to_string())?.path());
+                }
+            }
+            items.push(Item {
+                path,
+                name,
+                metadata,
+                symlink_target: None,
+            });
         }
-        items.push((path, name, metadata));
         if items.len() + queue.len() > 100_000 {
             return Err("文件数量超过 100,000".into());
         }
     }
-    items.sort_by(|a, b| a.1.cmp(&b.1));
+    items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
 }
 
@@ -204,18 +221,26 @@ pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) ->
     };
     let total: u64 = items
         .iter()
-        .filter(|(_, _, m)| m.is_file())
-        .map(|(_, _, m)| m.len())
+        .filter(|item| item.symlink_target.is_none() && item.metadata.is_file())
+        .map(|item| item.metadata.len())
         .sum();
     let mut completed = 0u64;
     let mut timer = Instant::now();
     let mut buffer = [0u8; 65536];
-    for (index, (path, name, meta)) in items.iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
+        let path = &item.path;
+        let name = &item.name;
+        let meta = &item.metadata;
         let opts = options
             .last_modified_time(zip_time(meta))
             .unix_permissions(meta.permissions().mode())
             .large_file(meta.len() >= 0xffff_ffff);
-        if meta.is_dir() {
+        if let Some(target) = &item.symlink_target {
+            let target = target
+                .to_str()
+                .ok_or_else(|| format!("符号链接目标不是有效的 UTF-8：{name}"))?;
+            writer.add_symlink(name, target, opts).map_err(zip_error)?;
+        } else if meta.is_dir() {
             writer.add_directory(name, opts).map_err(zip_error)?;
         } else {
             writer.start_file(name, opts).map_err(zip_error)?;
@@ -278,15 +303,27 @@ pub fn extract(r: &Request, path: &Path, destination: &Path) -> Result<()> {
         if r.action == "preview" && name != r.member {
             continue;
         }
-        if !safe_member(&name)
-            || file
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
+        if !safe_member(&name) {
             return Err(format!("不安全的归档路径：{name}"));
         }
         let out = destination.join(&name);
-        if file.is_dir() {
+        let symlink = file
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000);
+        if symlink {
+            fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+            if file.size() > 64 * 1024 {
+                return Err(format!("符号链接目标过长：{name}"));
+            }
+            let mut target = String::new();
+            file.take(64 * 1024)
+                .read_to_string(&mut target)
+                .map_err(|e| e.to_string())?;
+            if !safe_link_target(&name, &target) {
+                return Err(format!("不安全的符号链接目标：{name}"));
+            }
+            std::os::unix::fs::symlink(target, &out).map_err(|e| e.to_string())?;
+        } else if file.is_dir() {
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         } else {
             fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
