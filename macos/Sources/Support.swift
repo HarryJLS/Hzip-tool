@@ -258,6 +258,72 @@ final class TaskProgressView: FlippedView {
     }
 }
 
+final class CompressionProgressPanel: NSPanel {
+    private let card = GlassView(material:.hudWindow,blending:.behindWindow,rounded:true)
+    private let titleLabel: NSTextField
+    private let detailLabel: NSTextField
+    private let percentLabel: NSTextField
+    private let progress = TaskProgressView(frame:NSRect(x:20,y:66,width:320,height:8))
+    private var currentName = ""
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        titleLabel = label("正在压缩",NSRect(x:20,y:15,width:220,height:22),size:15,weight:.semibold)
+        detailLabel = label("",NSRect(x:20,y:39,width:320,height:18),size:11,color:PreferencePalette.secondary)
+        percentLabel = label("0%",NSRect(x:270,y:15,width:70,height:22),size:13,weight:.medium,color:PreferencePalette.green)
+        super.init(contentRect:NSRect(x:0,y:0,width:360,height:94),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        level = .floating
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+        collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
+        card.frame = NSRect(origin:.zero,size:contentRect(forFrameRect:frame).size)
+        card.autoresizingMask = [.width,.height]
+        detailLabel.lineBreakMode = .byTruncatingMiddle
+        percentLabel.alignment = .right
+        progress.maxValue = 100
+        card.addSubview(titleLabel)
+        card.addSubview(percentLabel)
+        card.addSubview(detailLabel)
+        card.addSubview(progress)
+        contentView = card
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(name: String) {
+        currentName = name
+        titleLabel.stringValue = "正在压缩"
+        detailLabel.stringValue = name
+        percentLabel.stringValue = "0%"
+        progress.doubleValue = 0
+        positionOnActiveScreen()
+        orderFrontRegardless()
+    }
+
+    func update(percent: Double, message: String) {
+        let value = max(0,min(100,percent))
+        progress.doubleValue = value
+        percentLabel.stringValue = "\(Int(value.rounded()))%"
+        detailLabel.stringValue = message.isEmpty ? currentName : "\(message) · \(currentName)"
+    }
+
+    func hide() {
+        orderOut(nil)
+    }
+
+    private func positionOnActiveScreen() {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse,$0.frame,false) } ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return }
+        setFrameOrigin(NSPoint(x:visible.maxX-frame.width-24,y:visible.minY+24))
+    }
+}
+
 class LayoutView: FlippedView {
     var onLayout: (() -> Void)?
     var onFiles: (([URL]) -> Void)?

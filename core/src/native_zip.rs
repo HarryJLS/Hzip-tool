@@ -132,9 +132,13 @@ fn system_time(time: zip::DateTime) -> Option<SystemTime> {
     }
 }
 
-pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item>> {
+fn walk_sources(
+    r: &Request,
+    paths: &[PathBuf],
+    common: &Path,
+    mut visit: impl FnMut(PathBuf, String, fs::Metadata, Option<PathBuf>) -> Result<()>,
+) -> Result<()> {
     let mut queue: Vec<PathBuf> = paths.to_vec();
-    let mut items = Vec::new();
     while let Some(path) = queue.pop() {
         if CANCELLED.load(Ordering::Relaxed) {
             return Err("任务已取消".into());
@@ -157,17 +161,12 @@ pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item
             return Err(format!("不支持打包不安全的文件路径：{name}"));
         }
         let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if metadata.file_type().is_symlink() {
+        let symlink_target = if metadata.file_type().is_symlink() {
             let target = fs::read_link(&path).map_err(|e| e.to_string())?;
             if target.to_string_lossy().contains(['\0', '\n', '\r']) {
                 return Err(format!("符号链接目标包含不支持的字符：{name}"));
             }
-            items.push(Item {
-                path,
-                name,
-                metadata,
-                symlink_target: Some(target),
-            });
+            Some(target)
         } else if !metadata.is_dir() && !metadata.is_file() {
             return Err(format!("不支持打包特殊文件：{name}"));
         } else {
@@ -176,19 +175,30 @@ pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item
                     queue.push(child.map_err(|e| e.to_string())?.path());
                 }
             }
-            items.push(Item {
-                path,
-                name,
-                metadata,
-                symlink_target: None,
-            });
-        }
-        if items.len() + queue.len() > 100_000 {
-            return Err("文件数量超过 100,000".into());
-        }
+            None
+        };
+        visit(path, name, metadata, symlink_target)?;
     }
+    Ok(())
+}
+
+pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item>> {
+    let mut items = Vec::new();
+    walk_sources(r, paths, common, |path, name, metadata, symlink_target| {
+        items.push(Item {
+            path,
+            name,
+            metadata,
+            symlink_target,
+        });
+        Ok(())
+    })?;
     items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
+}
+
+pub fn validate_sources(r: &Request, paths: &[PathBuf], common: &Path) -> Result<()> {
+    walk_sources(r, paths, common, |_, _, _, _| Ok(()))
 }
 
 pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) -> Result<()> {

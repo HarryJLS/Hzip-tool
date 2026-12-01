@@ -148,11 +148,13 @@ extension AppDelegate {
         defaults.set(false,forKey:"openAfterCompression")
         preferencePane = 2; navigate("preferences")
         let background = descendants(of:body).compactMap { $0 as? ActionToggle }.first { $0.identifier?.rawValue == "keepAlive" }!
+        isSelfTesting = false
         requireSelfTest(applicationShouldTerminateAfterLastWindowClosed(NSApp))
         background.performClick(nil)
         requireSelfTest(defaults.bool(forKey:"keepAlive") && !applicationShouldTerminateAfterLastWindowClosed(NSApp))
         background.performClick(nil)
         requireSelfTest(!defaults.bool(forKey:"keepAlive") && applicationShouldTerminateAfterLastWindowClosed(NSApp))
+        isSelfTesting = true
         let denied = source.appendingPathComponent("denied.txt")
         try! "private".write(to:denied,atomically:true,encoding:.utf8)
         try! FileManager.default.setAttributes([.posixPermissions:0],ofItemAtPath:denied.path)
@@ -209,6 +211,7 @@ extension AppDelegate {
             if let error = result.error { self.settings.removePersistentDomain(forName:suite); fputs("AppKit self-test failed: \(error)\n",stderr); exit(1) }
             switch stage {
             case 0:
+                requireSelfTest(!self.compressionProgress.isVisible)
                 requireSelfTest(FileManager.default.fileExists(atPath:archivePath.path))
                 stage = 1; self.archive = archivePath; self.archivePassword = "中文密码123"
                 self.navigate("archive"); self.loadArchive()
@@ -243,6 +246,7 @@ extension AppDelegate {
                 self.openCheck!.state = .off
                 stage = 4; self.startButton!.performClick(nil)
             case 4:
+                requireSelfTest(!self.compressionProgress.isVisible)
                 self.archive = result.output; self.archivePassword = "中文密码123"
                 stage = 5; self.navigate("archive"); self.loadArchive()
             case 5:
@@ -262,8 +266,9 @@ extension AppDelegate {
                     }
                 }
                 stage = 7; self.application(NSApp,open:[FinderRequest(command:"separate-zip",urls:sources).url])
-                requireSelfTest(self.runner.busy && !self.window.isVisible && !self.shouldShowSetup)
+                requireSelfTest(self.runner.busy && !self.window.isVisible && !self.shouldShowSetup && self.compressionProgress.isVisible)
             default:
+                requireSelfTest(separateCount == 0 ? self.compressionProgress.isVisible : !self.compressionProgress.isVisible)
                 let date = DateFormatter(); date.dateFormat = "yyyy-MM-dd"
                 requireSelfTest(result.output!.lastPathComponent.contains(date.string(from:Date())))
                 let check = Process(), output = Pipe()
@@ -294,7 +299,7 @@ extension AppDelegate {
         passwordField!.stringValue = "中文密码123"; headerCheck!.state = .on
         outputField!.stringValue = archivePath.path; openCheck!.state = .off
         startButton!.performClick(nil)
-        requireSelfTest(runner.busy && !applicationShouldTerminateAfterLastWindowClosed(NSApp))
+        requireSelfTest(runner.busy && compressionProgress.isVisible && !applicationShouldTerminateAfterLastWindowClosed(NSApp))
         requireSelfTest(!windowShouldClose(window) && !window.isVisible)
         window.makeKeyAndOrderFront(nil)
     }

@@ -4,7 +4,7 @@
 
 支持 **macOS 13 及以上**，提供 Apple Silicon 和 Intel 两种安装包。
 
-1.0.2 修复 Python / Conda 等环境中的符号链接压缩失败，并让访达右键普通压缩和自动解压静默完成后台执行。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+1.0.3 支持超过 100,000 个文件的大型目录压缩，并新增右下角浮动压缩进度弹窗。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 下载与安装
 
@@ -38,7 +38,7 @@
 
 ```sh
 cd ~/Downloads
-shasum -a 256 Hzip-tool-1.0.2-macOS-arm64.dmg
+shasum -a 256 Hzip-tool-1.0.3-macOS-arm64.dmg
 ```
 
 将输出与 `SHA256SUMS.txt` 中该文件的值比较。下载了全部四个安装包时，也可以运行 `shasum -a 256 -c SHA256SUMS.txt` 一次校验全部文件。
@@ -70,6 +70,8 @@ shasum -a 256 Hzip-tool-1.0.2-macOS-arm64.dmg
 | 密码本 | 本机钥匙串存储；可选成功后保存、自动尝试已保存密码 |
 | Finder 右键菜单与服务 | 压缩、分别压缩、打包、加密、自定义、解压、解压后移到废纸篓、预览；独立访达扩展使用应用图标 |
 | 后台右键任务 | 普通压缩、打包、分别压缩和自动解压静默完成，不打开主窗口或自动弹出配置引导 |
+| 大目录压缩 | 压缩阶段不再限制 100,000 个文件；归档浏览上限提升至 1,000,000 个条目 |
+| 浮动进度 | 压缩时显示不抢焦点的进度弹窗，包含文件名、阶段、进度条和百分比，结束后自动消失 |
 | 文件规则 | 排除系统隐藏文件、自定义通配符规则、添加日期 |
 | 操作反馈 | 进度、取消、错误提示、完成后打开目录、最近 100 次记录 |
 | 提示与引导 | 首次引导可稍后设置或关闭自动提示；权限帮助、成功弹窗、完成提示音分别设置 |
@@ -118,12 +120,12 @@ shasum -a 256 Hzip-tool-1.0.2-macOS-arm64.dmg
 维护者修改 `VERSION` 为新的三段版本号，提交并推送代码，然后推送对应的 `v` 标签。例如发布下一个版本：
 
 ```sh
-# 例如在 1.0.1 之后发布 1.0.2，先修改 VERSION 并提交本次版本改动
+# 例如在 1.0.2 之后发布 1.0.3，先修改 VERSION 并提交本次版本改动
 git add VERSION
-git commit -m "chore: release 1.0.2"
+git commit -m "chore: release 1.0.3"
 git push origin main
-git tag v1.0.2
-git push origin v1.0.2
+git tag v1.0.3
+git push origin v1.0.3
 ```
 
 标签触发流水线后，只有两个架构的全部测试与打包均通过，才会自动创建 GitHub Release，上传四个安装包和 `SHA256SUMS.txt`。正式 Release 文件不受 Actions 产物 30 天保留期影响，公开仓库的用户可直接下载，无需登录 GitHub。
@@ -151,7 +153,7 @@ open "build/Hzip-tool.app"
 ./scripts/package.sh
 ```
 
-安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.2-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
+安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.3-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
 
 完整验证命令：
 
@@ -166,7 +168,7 @@ build/update-test build/Hzip-tool.app
 ./scripts/verify-app.sh
 ```
 
-- `scripts/test_cli.py`：32 项真实文件测试，包括 Deflate / Zstandard 往返、分卷、中文密码、时间戳、TAR / LZIP、预览、大文件进度、取消与不覆盖已有文件。
+- `scripts/test_cli.py`：33 项真实文件测试，包括 Deflate / Zstandard 往返、分卷、中文密码、时间戳、TAR / LZIP、预览、大文件进度、取消、符号链接与不覆盖已有文件。
 - `FinderRequestTest.swift`：右键请求的中文、空格、特殊字符与换行文件名往返，拒绝无效请求，按单文件、多文件和压缩包显示菜单。
 - `UpdateTest.swift`：版本比较、架构选择、受信任下载地址、校验值、ZIP 路径与资源分支、真实应用签名、安装替换和失败回滚；`--self-test` 另覆盖更新检测、真实 ZIP 下载准备、空闲等待、设置开关、限频、HTTP / JSON 错误和取消。测试使用隔离 Release 响应与本机构建包，不向 GitHub 发布测试版本。
 - `--self-test`：AppKit 集成测试，覆盖设置链接的回退、权限弹窗的默认按钮、返回后检查、重试前权限撤销、引导的稍后设置与关闭提醒、设置迁移、压缩/解压独立设置、权限帮助开关、预览缓存清理，以及压缩、搜索、预览与解压。失败以明确错误和退出码结束，不触发 macOS 崩溃报告。
@@ -186,7 +188,7 @@ build/update-test build/Hzip-tool.app
 - 本机已验证访达扩展启用、右键冷启动压缩和浏览压缩包；其他机器仍需启用扩展，系统 Quick Look 浮窗仍需在目标机器确认。设置页不会把成功打开系统设置当作已获得授权。
 - 自动发布会在 Apple Silicon 和 Intel 上分别构建并测试；真实用户机器上的访达扩展启用、Quick Look 和系统权限交互仍需按安装指引确认。
 - ZIP 非 ASCII 密码通过 Rust AES 路径处理。外部 ZIP 的特殊压缩方法（如 ZIP 中使用 BZIP2）搭配非 ASCII 密码尚未覆盖。
-- 为避免目录外写入，拒绝包含不安全路径、符号链接、硬链接的归档。ZIP 分卷与压缩 TAR 流会使用额外的临时磁盘空间。
+- 为避免目录外写入，拒绝不安全路径、越界或绝对符号链接以及硬链接；归档内安全的相对符号链接会保留。ZIP 分卷与压缩 TAR 流会使用额外的临时磁盘空间。
 - 当前安装包使用 ad-hoc 签名，尚未进行 Developer ID 公证或 App Store 发布，首次启动可能需要在系统设置中确认打开。
 
 ## 代码结构

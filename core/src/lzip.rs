@@ -124,8 +124,10 @@ pub fn process(
         {
             return Err(format!("不安全的归档路径或链接：{}", entry.path));
         }
-        if result.len() >= 100_000 {
-            return Err("文件数量超过 100,000".into());
+        if result.len() >= MAX_LIST_ENTRIES {
+            return Err(format!(
+                "文件数量超过 {MAX_LIST_ENTRIES}，已停止读取以控制内存"
+            ));
         }
         let selected = member.is_none_or(|m| m == entry.path);
         let mut output = None;

@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     var returningFromSettings = false
     var lastSettingsDestination: SettingsDestination?
     let runner = CoreRunner()
+    let compressionProgress = CompressionProgressPanel()
     var page = "compress"
     var navigation: [String:ActionButton] = [:]
     var heading: NSTextField!, subtitle: NSTextField!, statusLabel: NSTextField!, progressBar: TaskProgressView!, cancelButton: ActionButton!
@@ -562,6 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
 
     func perform(_ request: [String:Any], title name: String, record: Bool = true, notify: Bool = true, attempted: Set<String> = [], completion: @escaping (CoreResult) -> Void) {
         guard !runner.busy else { return }
+        let isCompression = (request["action"] as? String) == "compress"
         do { try FileAccess.check(request) }
         catch {
             let issue = error as? FileAccessIssue
@@ -584,8 +586,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         startButton?.isEnabled = false; progressBar.isHidden = false; progressBar.doubleValue = 0; cancelButton.isHidden = false
         startButton?.isHidden = true
         statusLabel.stringValue = "正在处理 \(name)…"
-        runner.run(request,progress:{ [weak self] pct,message in self?.progressBar.doubleValue = pct; self?.statusLabel.stringValue = "\(message)  \(Int(pct))%" }) { [weak self] result in
+        if isCompression { compressionProgress.show(name:name) }
+        runner.run(request,progress:{ [weak self] pct,message in
+            self?.progressBar.doubleValue = pct; self?.statusLabel.stringValue = "\(message)  \(Int(pct))%"
+            if isCompression { self?.compressionProgress.update(percent:pct,message:message) }
+        }) { [weak self] result in
             guard let self = self else { return }
+            if isCompression { self.compressionProgress.hide() }
             self.footer.tint = PreferencePalette.sidebar
             self.statusLabel.textColor = muted
             self.progressBar.isHidden = true; self.cancelButton.isHidden = true
@@ -765,6 +772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         updateTimer?.invalidate(); updateCheckTimer?.invalidate()
         if case .installing = updater.state {} else { updater.cancel() }
         if runner.busy { runner.cancel() }
+        compressionProgress.hide()
         for url in previewDirectories { try? FileManager.default.removeItem(at:url) }
         return .terminateNow
     }

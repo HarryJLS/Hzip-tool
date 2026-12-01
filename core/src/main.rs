@@ -13,6 +13,7 @@ use std::{
 };
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
+const MAX_LIST_ENTRIES: usize = 1_000_000;
 mod lzip;
 mod native_zip;
 extern "C" fn cancel(_: libc::c_int) {
@@ -286,8 +287,10 @@ fn listing(r: &Request, archive: &Path, publish: bool) -> Result<Vec<Entry>> {
     let mut record = HashMap::new();
     let mut flush = |record: &mut HashMap<String, String>| -> Result<()> {
         if let Some(e) = entry(record) {
-            if entries.len() >= 100_000 {
-                return Err("文件数量超过 100,000，已停止读取以控制内存".into());
+            if entries.len() >= MAX_LIST_ENTRIES {
+                return Err(format!(
+                    "文件数量超过 {MAX_LIST_ENTRIES}，已停止读取以控制内存"
+                ));
             }
             if publish {
                 emit(json!({"event":"entry", "entry":e}));
@@ -522,7 +525,7 @@ fn compress(r: &Request) -> Result<PathBuf> {
     } else {
         // Preflight unsafe names and special files, while allowing symlinks.
         // 7-Zip is told to store links instead of traversing them.
-        native_zip::collect(r, &paths, &common)?;
+        native_zip::validate_sources(r, &paths, &common)?;
         run(&args, Some(&common), &r.password, |line| {
             progress(line, &mut last, &mut timer);
             Ok(())

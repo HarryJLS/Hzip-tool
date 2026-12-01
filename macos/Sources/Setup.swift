@@ -354,7 +354,7 @@ extension AppDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !runner.busy && !updater.keepsApplicationRunning && !defaults.bool(forKey:"keepAlive")
+        !isSelfTesting && !runner.busy && !updater.keepsApplicationRunning && !defaults.bool(forKey:"keepAlive")
     }
     func finishBackgroundWorkIfNeeded() {
         DispatchQueue.main.async { [weak self] in
