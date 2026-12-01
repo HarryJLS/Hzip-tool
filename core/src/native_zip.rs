@@ -158,7 +158,9 @@ fn walk_sources(
             continue;
         }
         if !safe_member(&name) {
-            return Err(format!("不支持打包不安全的文件路径：{name}"));
+            return Err(format!(
+                "不支持打包不安全的文件路径：{name}。文件名中的 : 或 \\ 会被部分解压工具当作盘符或路径分隔符，请重命名该文件/文件夹，或添加排除规则。"
+            ));
         }
         let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         let symlink_target = if metadata.file_type().is_symlink() {

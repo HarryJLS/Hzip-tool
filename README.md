@@ -4,7 +4,7 @@
 
 支持 **macOS 13 及以上**，提供 Apple Silicon 和 Intel 两种安装包。
 
-1.0.3 支持超过 100,000 个文件的大型目录压缩，并新增右下角浮动压缩进度弹窗。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+1.0.4 支持多个压缩任务并发执行并自动排队，继续支持超过 100,000 个文件的大型目录压缩。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 下载与安装
 
@@ -38,7 +38,7 @@
 
 ```sh
 cd ~/Downloads
-shasum -a 256 Hzip-tool-1.0.3-macOS-arm64.dmg
+shasum -a 256 Hzip-tool-1.0.4-macOS-arm64.dmg
 ```
 
 将输出与 `SHA256SUMS.txt` 中该文件的值比较。下载了全部四个安装包时，也可以运行 `shasum -a 256 -c SHA256SUMS.txt` 一次校验全部文件。
@@ -77,7 +77,7 @@ shasum -a 256 Hzip-tool-1.0.3-macOS-arm64.dmg
 | 提示与引导 | 首次引导可稍后设置或关闭自动提示；权限帮助、成功弹窗、完成提示音分别设置 |
 | 预览缓存 | 显示临时预览文件大小，可手动清理，退出时自动清理 |
 
-默认 ZIP 使用单线程流式 Deflate；Zstandard 同样流式处理，支持 AES-256 与分卷。7Z 默认一个工作线程、快速模式使用 4 MB 字典。任务串行执行，工作进程完成后退出。压缩与解压先写临时目录，成功后保存；已有文件不会被覆盖。
+默认 ZIP 使用单线程流式 Deflate；Zstandard 同样流式处理，支持 AES-256 与分卷。7Z 默认一个工作线程、快速模式使用 4 MB 字典。ZIP / 7Z 压缩任务可以并发启动（最多 2 个，更多任务排队）；预览、解压和完整性检查仍保持串行，工作进程完成后退出。压缩与解压先写临时目录，成功后保存；已有文件不会被覆盖。
 
 分享给系统自带解压工具时选择 Deflate；接收方使用 Hzip-tool 或支持 ZIP Zstandard 的新版本解压工具时，可以选择 Zstandard。大量相似的小文件优先考虑 7Z + 固实压缩。不同数据的最佳算法不同，实测与完整功能核对见 [docs/REVIEW.md](docs/REVIEW.md)。
 
@@ -120,12 +120,12 @@ shasum -a 256 Hzip-tool-1.0.3-macOS-arm64.dmg
 维护者修改 `VERSION` 为新的三段版本号，提交并推送代码，然后推送对应的 `v` 标签。例如发布下一个版本：
 
 ```sh
-# 例如在 1.0.2 之后发布 1.0.3，先修改 VERSION 并提交本次版本改动
+# 例如在 1.0.3 之后发布 1.0.4，先修改 VERSION 并提交本次版本改动
 git add VERSION
-git commit -m "chore: release 1.0.3"
+git commit -m "chore: release 1.0.4"
 git push origin main
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.0.4
+git push origin v1.0.4
 ```
 
 标签触发流水线后，只有两个架构的全部测试与打包均通过，才会自动创建 GitHub Release，上传四个安装包和 `SHA256SUMS.txt`。正式 Release 文件不受 Actions 产物 30 天保留期影响，公开仓库的用户可直接下载，无需登录 GitHub。
@@ -153,7 +153,7 @@ open "build/Hzip-tool.app"
 ./scripts/package.sh
 ```
 
-安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.3-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
+安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.4-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
 
 完整验证命令：
 

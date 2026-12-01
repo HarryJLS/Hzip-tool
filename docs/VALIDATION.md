@@ -40,10 +40,10 @@
 
 ## 已通过
 
-- `cargo test`：2 项路径与链接检查测试。
+- `cargo test`：3 项路径与链接检查测试。
 - `cargo clippy --all-targets -- -D warnings`：无警告。
-- `python3 scripts/test_cli.py`：32 项真实文件测试通过，包含 Zstandard、中文密码分卷、ZIP 大文件进度 / 取消、重叠输入及特殊文件检查。
-- AppKit 集成自测：压缩按钮、格式 / 模式 / 算法切换、中文密码 7Z / Zstandard ZIP、目录列表、列表重建、搜索、单文件预览提取、解压按钮与异步进程回调、分别压缩批处理、自定义排除及日期命名通过。
+- `python3 scripts/test_cli.py`：33 项真实文件测试通过，包含 Zstandard、中文密码分卷、ZIP 大文件进度 / 取消、重叠输入及特殊文件检查。
+- AppKit 集成自测：压缩按钮、格式 / 模式 / 算法切换、中文密码 7Z / Zstandard ZIP、目录列表、列表重建、搜索、单文件预览提取、解压按钮与异步进程回调、分别压缩批处理（并发启动任务数校验）、自定义排除及日期命名通过。
 - 原生渲染：压缩、解压、压缩包、设置、密码本、Finder 服务、关于页已导出并检查。
 - `codesign --verify --deep --strict`：应用及两个工作可执行文件通过签名验证。签名为本地 ad-hoc，不代表公证。
 

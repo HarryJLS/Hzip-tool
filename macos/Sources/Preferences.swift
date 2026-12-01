@@ -166,7 +166,7 @@ extension AppDelegate {
         threads.contentTintColor = PreferencePalette.blue; threads.font = .systemFont(ofSize:12,weight:.medium)
         threads.autoresizingMask = [.minXMargin]; threads.target = self; threads.action = #selector(threadsChanged(_:)); perf.addSubview(threads)
         threads.setAccessibilityLabel("7Z 工作线程上限")
-        perf.addSubview(label("线程越多，CPU 与内存开销越高。压缩任务按顺序执行。",NSRect(x:20,y:59,width:perf.bounds.width-40,height:22),size:12,color:PreferencePalette.secondary))
+        perf.addSubview(label("线程越多，CPU 与内存开销越高。可同时启动最多 2 个独立压缩。",NSRect(x:20,y:59,width:perf.bounds.width-40,height:22),size:12,color:PreferencePalette.secondary))
         perf.addSubview(label("ZIP 采用流式处理；7Z 根据压缩模式使用 4–32 MB 字典。",NSRect(x:20,y:88,width:perf.bounds.width-40,height:20),size:11,color:PreferencePalette.secondary))
         settingsSection("后台运行",icon:"moon",y:180)
         let background = addCard(y:214,height:98)

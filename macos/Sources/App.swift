@@ -6,6 +6,23 @@ struct TaskRecord: Codable {
     let date: Date; let seconds: Double; let success: Bool; let message: String
 }
 
+struct ActiveTaskState {
+    let name: String
+    let action: String
+    let destination: String?
+    var progress: Double
+    var message: String
+}
+
+struct PendingCompression {
+    let request: [String:Any]
+    let name: String
+    let record: Bool
+    let notify: Bool
+    let attempted: Set<String>
+    let completion: (CoreResult) -> Void
+}
+
 final class ArchiveTable: NSTableView {
     var onSpace: (() -> Void)?
     override func keyDown(with event: NSEvent) {
@@ -44,6 +61,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     var lastSettingsDestination: SettingsDestination?
     let runner = CoreRunner()
     let compressionProgress = CompressionProgressPanel()
+    var activeTasks: [UUID: ActiveTaskState] = [:]
+    var taskOrder: [UUID] = []
+    var pendingCompressions: [PendingCompression] = []
+    var activeDestinationPaths: Set<String> = []
+    let maxConcurrentCompressions = 2
+    var latestTaskID: UUID? { taskOrder.last }
+    var activeCompressionCount: Int {
+        activeTasks.values.reduce(0) { $0 + ($1.action == "compress" ? 1 : 0) }
+    }
+    var hasActiveNonCompression: Bool {
+        activeTasks.values.contains { $0.action != "compress" }
+    }
     var page = "compress"
     var navigation: [String:ActionButton] = [:]
     var heading: NSTextField!, subtitle: NSTextField!, statusLabel: NSTextField!, progressBar: TaskProgressView!, cancelButton: ActionButton!
@@ -106,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         statusLabel = label("就绪 · 所有文件均在本机处理",NSRect(x:245,y:0,width:520,height:18),size:11,color:muted)
         progressBar = TaskProgressView(frame:NSRect(x:245,y:0,width:620,height:4)); progressBar.minValue = 0; progressBar.maxValue = 100
         progressBar.isHidden = true
-        cancelButton = ActionButton("取消任务",frame:NSRect(x:0,y:0,width:95,height:28)) { [weak self] in self?.runner.cancel() }
+        cancelButton = ActionButton("取消任务",frame:NSRect(x:0,y:0,width:95,height:28)) { [weak self] in self?.cancelAllTasks() }
         cancelButton.isHidden = true
         root.addSubview(statusLabel); root.addSubview(progressBar); root.addSubview(cancelButton)
         root.onLayout = { [weak self] in self?.layout() }
@@ -167,6 +196,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
             if id == "about" { button.frame.origin.y = h-76 }
         }
     }
+
+    /// Keep the window chrome useful when more than one compression worker is
+    /// running. A compression may coexist with another compression, while
+    /// preview/list/extract/test remain serialized because they share the
+    /// archive selection shown by the window.
+    func registerTask(id: UUID, request: [String:Any], name: String) {
+        let action = request["action"] as? String ?? ""
+        let destination = request["destination"] as? String
+        activeTasks[id] = ActiveTaskState(name:name,action:action,destination:destination,progress:0,message:"正在准备…")
+        taskOrder.removeAll { $0 == id }
+        taskOrder.append(id)
+        if action == "compress", let destination { activeDestinationPaths.insert(destination) }
+        refreshTaskUI()
+    }
+    func updateTask(id: UUID, percent: Double, message: String) {
+        guard activeTasks[id] != nil else { return }
+        activeTasks[id]?.progress = max(0,min(100,percent))
+        activeTasks[id]?.message = message
+        refreshTaskUI()
+    }
+    func removeTask(id: UUID) {
+        guard let task = activeTasks.removeValue(forKey:id) else { return }
+        taskOrder.removeAll { $0 == id }
+        if let destination = task.destination { activeDestinationPaths.remove(destination); activeDestinationPaths.remove(destination+".001") }
+        refreshTaskUI()
+        drainPendingCompressions()
+    }
+    func cancelAllTasks() {
+        pendingCompressions.removeAll()
+        let activeDestinations = activeTasks.values.compactMap(\.destination)
+        activeDestinationPaths = Set(activeDestinations + activeDestinations.map { $0 + ".001" })
+        runner.cancel()
+        refreshTaskUI()
+    }
+    func drainPendingCompressions() {
+        while activeCompressionCount < maxConcurrentCompressions, !pendingCompressions.isEmpty {
+            let job = pendingCompressions.removeFirst()
+            if let destination = job.request["destination"] as? String {
+                activeDestinationPaths.remove(destination)
+                activeDestinationPaths.remove(destination+".001")
+            }
+            perform(job.request,title:job.name,record:job.record,notify:job.notify,attempted:job.attempted,completion:job.completion)
+        }
+    }
+    func refreshTaskUI() {
+        refreshStartButton()
+        guard let id = latestTaskID, let task = activeTasks[id] else {
+            progressBar?.isHidden = true
+            cancelButton?.isHidden = true
+            compressionProgress.hide()
+            return
+        }
+        footer.tint = PreferencePalette.mintWash
+        statusLabel.textColor = PreferencePalette.green
+        let count = activeTasks.count
+        let queued = pendingCompressions.count
+        let suffix = count > 1 || queued > 0
+            ? "（\(count) 个进行中\(queued > 0 ? "，\(queued) 个排队" : "")）"
+            : ""
+        statusLabel.stringValue = "\(task.message) · \(task.name)\(suffix)"
+        progressBar?.isHidden = false
+        progressBar?.doubleValue = task.progress
+        cancelButton?.isHidden = false
+        cancelButton?.title = count > 1 || queued > 0 ? "取消全部" : "取消任务"
+        let compressions = taskOrder.compactMap { key -> (UUID, ActiveTaskState)? in
+            guard let item = activeTasks[key], item.action == "compress" else { return nil }
+            return (key,item)
+        }
+        guard let latest = compressions.last else { compressionProgress.hide(); return }
+        let average = compressions.reduce(0) { $0 + $1.1.progress } / Double(compressions.count)
+        if compressionProgress.isVisible {
+            compressionProgress.update(name:latest.1.name,percent:average,message:latest.1.message,count:compressions.count)
+        } else {
+            compressionProgress.show(name:latest.1.name,count:compressions.count,percent:average,message:latest.1.message)
+        }
+    }
+    func refreshStartButton() {
+        guard let button = startButton else { return }
+        if page == "compress" {
+            button.isHidden = inputs.isEmpty
+            button.isEnabled = !inputs.isEmpty && !hasActiveNonCompression
+        } else {
+            button.isHidden = runner.busy
+            button.isEnabled = !runner.busy && archive != nil
+        }
+    }
+
     @objc func accessibilityDisplayChanged() {
         func invalidate(_ view: NSView) {
             view.needsDisplay = true; view.subviews.forEach(invalidate)
@@ -254,8 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         case "services": showServices()
         default: showAboutPage()
         }
-        startButton?.isEnabled = !runner.busy && (page == "compress" ? !inputs.isEmpty : archive != nil)
-        startButton?.isHidden = runner.busy
+        refreshStartButton()
     }
 
     func title(_ name: String, _ detail: String) { heading.stringValue = name; subtitle.stringValue = detail }
@@ -335,7 +450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         var name = files.count > 1 ? "归档" : first.deletingPathExtension().lastPathComponent
         if files.count == 1, (try? first.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true { name = first.lastPathComponent }
         if defaults.bool(forKey:"appendDate") { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; name += "_"+f.string(from:Date()) }
-        return uniqueURL(first.deletingLastPathComponent().appendingPathComponent(name+"."+format))
+        return uniqueURL(first.deletingLastPathComponent().appendingPathComponent(name+"."+format),reserving:activeDestinationPaths)
     }
     func compressionExcludes(ignoreMetadata: Bool) -> [String] {
         var excludes = defaults.string(forKey:"customExcludes")?.split(separator:",").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty } ?? []
@@ -378,7 +493,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         }
     }
     func acceptFiles(_ urls: [URL], forceCompress: Bool = false) {
-        guard !runner.busy else { alert("任务正在进行", "请等待当前任务完成，或先取消任务。"); return }
+        guard !runner.busy || (forceCompress && !hasActiveNonCompression) else {
+            alert("任务正在进行", "预览、解压或检查任务尚未完成，请先等待或取消任务。")
+            return
+        }
         if !forceCompress, urls.count == 1, let url = urls.first, archiveURL(url) {
             archive = url; archivePassword = ""; entries = []; page = defaults.bool(forKey:"doubleClickExtract") ? "extract" : "archive"; render()
             if page == "archive" { loadArchive() }
@@ -398,7 +516,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     func beginCompression() {
         guard !inputs.isEmpty else { return }
         guard let value = UInt64(splitField?.stringValue ?? "0"), value <= 1_048_576 else { alert("分卷大小无效","请输入 0 到 1,048,576 之间的整数（MB）。"); return }
-        let dest = URL(fileURLWithPath:outputField?.stringValue ?? compressionDestination().path)
+        let requested = URL(fileURLWithPath:outputField?.stringValue ?? compressionDestination().path)
+        let dest = activeDestinationPaths.contains(requested.path) ? uniqueURL(requested,reserving:activeDestinationPaths) : requested
+        if dest != requested { outputField?.stringValue = dest.path }
         var request = requestBase("compress")
         request["paths"] = inputs.map(\.path); request["destination"] = dest.path; request["format"] = format
         if format == "zip" { request["zip_method"] = zipMethod }
@@ -409,7 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         request["excludes"] = compressionExcludes(ignoreMetadata:ignoreCheck?.state == .on)
         let open = openCheck?.state == .on
         perform(request,title:dest.lastPathComponent) { [weak self] result in
-            if let output = result.output { self?.destination = uniqueURL(dest); self?.outputField?.stringValue = self?.destination?.path ?? ""
+            if let output = result.output { self?.destination = uniqueURL(dest,reserving:self?.activeDestinationPaths ?? []); self?.outputField?.stringValue = self?.destination?.path ?? ""
                 if open { NSWorkspace.shared.activateFileViewerSelecting([output]) }
             }
         }
@@ -562,8 +682,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     }
 
     func perform(_ request: [String:Any], title name: String, record: Bool = true, notify: Bool = true, attempted: Set<String> = [], completion: @escaping (CoreResult) -> Void) {
-        guard !runner.busy else { return }
-        let isCompression = (request["action"] as? String) == "compress"
+        let action = request["action"] as? String ?? ""
+        let isCompression = action == "compress"
+        // Compression workers are independent. Other operations still use the
+        // single archive selection shown in the window, so keep them serial.
+        guard !runner.busy || (isCompression && !hasActiveNonCompression) else { return }
         do { try FileAccess.check(request) }
         catch {
             let issue = error as? FileAccessIssue
@@ -572,7 +695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
             statusLabel.stringValue = "无法访问所选位置"
             if !isSelfTesting {
                 if result.kind == "permission" {
-                    showFileAccessHelp(issue?.url,writing:issue?.writing ?? false,action:request["action"] as? String,
+                    showFileAccessHelp(issue?.url,writing:issue?.writing ?? false,action:action,
                         request:request,readOnly:FileAccess.isReadOnlyError(underlying)) { [weak self] in
                         self?.perform(request,title:name,record:record,notify:notify,attempted:attempted,completion:completion)
                     }
@@ -581,23 +704,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
             }
             operationObserver?(result); return
         }
-        footer.tint = PreferencePalette.mintWash
-        statusLabel.textColor = PreferencePalette.green
-        startButton?.isEnabled = false; progressBar.isHidden = false; progressBar.doubleValue = 0; cancelButton.isHidden = false
-        startButton?.isHidden = true
-        statusLabel.stringValue = "正在处理 \(name)…"
-        if isCompression { compressionProgress.show(name:name) }
-        runner.run(request,progress:{ [weak self] pct,message in
-            self?.progressBar.doubleValue = pct; self?.statusLabel.stringValue = "\(message)  \(Int(pct))%"
-            if isCompression { self?.compressionProgress.update(percent:pct,message:message) }
+        if isCompression && activeCompressionCount >= maxConcurrentCompressions {
+            if let destination = request["destination"] as? String {
+                activeDestinationPaths.insert(destination)
+                activeDestinationPaths.insert(destination+".001")
+            }
+            pendingCompressions.append(PendingCompression(request:request,name:name,record:record,notify:notify,attempted:attempted,completion:completion))
+            refreshTaskUI()
+            return
+        }
+        let id = UUID()
+        registerTask(id:id,request:request,name:name)
+        runner.run(id:id,request,progress:{ [weak self] pct,message in
+            self?.updateTask(id:id,percent:pct,message:message)
         }) { [weak self] result in
             guard let self = self else { return }
-            if isCompression { self.compressionProgress.hide() }
-            self.footer.tint = PreferencePalette.sidebar
-            self.statusLabel.textColor = muted
-            self.progressBar.isHidden = true; self.cancelButton.isHidden = true
-            self.startButton?.isHidden = false
-            self.startButton?.isEnabled = self.page == "compress" ? !self.inputs.isEmpty : self.archive != nil
+            self.removeTask(id:id)
+            if self.activeTasks.isEmpty {
+                self.footer.tint = PreferencePalette.sidebar
+                self.statusLabel.textColor = muted
+                self.progressBar.isHidden = true; self.cancelButton.isHidden = true
+            } else {
+                self.refreshTaskUI()
+            }
             if result.kind == "password", result.error != nil {
                 let current = request["password"] as? String ?? ""; var tried = attempted; tried.insert(current)
                 if self.defaults.bool(forKey:"autoFill"), let candidate = PasswordVault.shared.records.reversed().prefix(20).compactMap({PasswordVault.shared.password($0.id)}).first(where:{!tried.contains($0)}) {
@@ -611,12 +740,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
                     self.perform(retry,title:name,record:record,notify:notify,attempted:tried,completion:completion)
                 }; return
             }
-            let action = request["action"] as? String ?? ""
             if record && !self.isSelfTesting {
                 self.history.insert(TaskRecord(title:name,action:action,output:result.output?.path ?? "",date:Date(),seconds:result.seconds,success:result.error == nil,message:result.error ?? "完成"),at:0)
             }
             if let error = result.error {
-                self.statusLabel.stringValue = result.kind == "cancelled" ? "任务已取消" : "任务未完成"
+                if self.activeTasks.isEmpty {
+                    self.statusLabel.stringValue = result.kind == "cancelled" ? "任务已取消" : "任务未完成"
+                }
                 if result.kind != "cancelled" && !self.isSelfTesting {
                     if FileAccess.isPermissionMessage(error) {
                         self.showFileAccessHelp(nil,writing:error.lowercased().contains("read-only"),action:action,
@@ -627,7 +757,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
                     else { self.alert("无法完成操作",error) }
                 }
             } else {
-                self.statusLabel.stringValue = "完成 · \(String(format:"%.2f",result.seconds)) 秒 · \(name)"
+                if self.activeTasks.isEmpty { self.statusLabel.stringValue = "完成 · \(String(format:"%.2f",result.seconds)) 秒 · \(name)" }
                 if let password = request["password"] as? String, !password.isEmpty {
                     if action != "compress" { self.archivePassword = password }
                     if !self.isSelfTesting && self.defaults.bool(forKey:"rememberPasswords"), !PasswordVault.shared.add(password,name:name) {
@@ -771,7 +901,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         updateTimer?.invalidate(); updateCheckTimer?.invalidate()
         if case .installing = updater.state {} else { updater.cancel() }
-        if runner.busy { runner.cancel() }
+        if runner.busy || !pendingCompressions.isEmpty { cancelAllTasks() }
         compressionProgress.hide()
         for url in previewDirectories { try? FileManager.default.removeItem(at:url) }
         return .terminateNow
@@ -790,7 +920,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     }
     @discardableResult func handleArchiveCommand(_ command: String, urls: [URL]) -> String? {
         guard FinderRequest.commands.contains(command) else { return "无法识别此右键操作。" }
-        guard !runner.busy else { return "当前有任务正在进行，请完成后重试。" }
+        let compressionCommand = command == "zip" || command == "7z" || command.hasPrefix("pack-")
+            || command.hasPrefix("separate-") || command == "custom" || command.hasPrefix("encrypt-")
+        guard !runner.busy || compressionCommand || command == "show" else {
+            return "当前有预览、解压或检查任务正在进行，请完成后重试。"
+        }
         guard command == "show" || (!urls.isEmpty && urls.allSatisfy(\.isFileURL)) else { return "没有可处理的文件。" }
         if FinderRequest.runsInBackground(command) {
             backgroundFinderRequest = true
@@ -813,14 +947,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         return nil
     }
     func runSeparate(_ urls: [URL], format: String, level: Int) {
-        guard let first = urls.first else { return }
-        let dest = compressionDestination(for:[first],format:format)
-        var r = requestBase("compress"); r["paths"] = [first.path]; r["destination"] = dest.path; r["format"] = format
-        r["level"] = level; r["dictionary_mb"] = 4
-        r["excludes"] = compressionExcludes(ignoreMetadata:defaults.bool(forKey:"ignoreMetadata"))
-        perform(r,title:first.lastPathComponent,notify:urls.count == 1) { [weak self] result in
-            if let self = self, urls.count == 1, self.defaults.bool(forKey:"openAfterCompression"), !self.isSelfTesting, let output = result.output { NSWorkspace.shared.activateFileViewerSelecting([output]) }
-            self?.runSeparate(Array(urls.dropFirst()),format:format,level:level)
+        guard !urls.isEmpty else { return }
+        // "分别压缩" means each selected item gets its own archive. Launch
+        // those independent workers together instead of making the user wait
+        // for item N before item N+1 begins.
+        for first in urls {
+            let dest = compressionDestination(for:[first],format:format)
+            var r = requestBase("compress"); r["paths"] = [first.path]; r["destination"] = dest.path; r["format"] = format
+            r["level"] = level; r["dictionary_mb"] = 4
+            r["excludes"] = compressionExcludes(ignoreMetadata:defaults.bool(forKey:"ignoreMetadata"))
+            perform(r,title:first.lastPathComponent,notify:urls.count == 1) { [weak self] result in
+                if let self = self, urls.count == 1, self.defaults.bool(forKey:"openAfterCompression"), !self.isSelfTesting, let output = result.output { NSWorkspace.shared.activateFileViewerSelecting([output]) }
+            }
         }
     }
     func runExtractionBatch(_ urls: [URL], command: String) {

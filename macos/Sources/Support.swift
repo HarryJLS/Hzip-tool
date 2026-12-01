@@ -295,18 +295,21 @@ final class CompressionProgressPanel: NSPanel {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(name: String) {
+    func show(name: String, count: Int = 1, percent: Double = 0, message: String = "") {
         currentName = name
-        titleLabel.stringValue = "正在压缩"
-        detailLabel.stringValue = name
-        percentLabel.stringValue = "0%"
-        progress.doubleValue = 0
+        titleLabel.stringValue = count > 1 ? "正在压缩 · \(count) 个任务" : "正在压缩"
+        let value = max(0,min(100,percent))
+        progress.doubleValue = value
+        percentLabel.stringValue = "\(Int(value.rounded()))%"
+        detailLabel.stringValue = message.isEmpty ? name : "\(message) · \(name)"
         positionOnActiveScreen()
         orderFrontRegardless()
     }
 
-    func update(percent: Double, message: String) {
+    func update(name: String? = nil, percent: Double, message: String, count: Int = 1) {
+        if let name { currentName = name }
         let value = max(0,min(100,percent))
+        titleLabel.stringValue = count > 1 ? "正在压缩 · \(count) 个任务" : "正在压缩"
         progress.doubleValue = value
         percentLabel.stringValue = "\(Int(value.rounded()))%"
         detailLabel.stringValue = message.isEmpty ? currentName : "\(message) · \(currentName)"
@@ -462,9 +465,11 @@ func prettySize(_ value: UInt64) -> String {
 func archiveURL(_ url: URL) -> Bool {
     ["zip","7z","rar","tar","gz","gzip","bz2","bzip2","xz","lz","lzip","iso","cab","pax","jar","ar","cpio","z","001","wim","dmg","tgz","tbz2","txz"].contains(url.pathExtension.lowercased())
 }
-func uniqueURL(_ url: URL) -> URL {
+func uniqueURL(_ url: URL, reserving reserved: Set<String> = []) -> URL {
     var result = url; var n = 2
-    while FileManager.default.fileExists(atPath: result.path) || FileManager.default.fileExists(atPath: result.path+".001") {
+    while FileManager.default.fileExists(atPath: result.path)
+        || FileManager.default.fileExists(atPath: result.path+".001")
+        || reserved.contains(result.path) || reserved.contains(result.path+".001") {
         let ext = url.pathExtension
         let base = ext.isEmpty ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         result = url.deletingLastPathComponent().appendingPathComponent("\(base) (\(n))" + (ext.isEmpty ? "" : ".\(ext)")); n += 1
@@ -556,25 +561,33 @@ struct CoreResult {
 }
 
 final class CoreRunner {
-    private(set) var process: Process?
-    var busy: Bool { process != nil }
-    func cancel() {
-        if let p = process { kill(-p.processIdentifier, SIGTERM); p.terminate() }
+    // A Finder action can start another compression while an earlier worker is
+    // still streaming. Each worker owns its pipes and process; the app only
+    // coordinates the UI and output reservation.
+    private var tasks: [UUID: Process] = [:]
+    var busy: Bool { !tasks.isEmpty }
+    var taskCount: Int { tasks.count }
+    func cancel(id: UUID? = nil) {
+        let selected: [Process]
+        if let id, let task = tasks[id] { selected = [task] }
+        else if id == nil { selected = Array(tasks.values) }
+        else { selected = [] }
+        for p in selected { kill(-p.processIdentifier, SIGTERM); p.terminate() }
     }
-    func run(_ request: [String: Any], progress: @escaping (Double, String) -> Void, completion: @escaping (CoreResult) -> Void) {
-        guard !busy else { return }
+    @discardableResult
+    func run(id: UUID = UUID(), _ request: [String: Any], progress: @escaping (Double, String) -> Void, completion: @escaping (CoreResult) -> Void) -> UUID? {
         let p = Process()
         p.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/fastzip-core")
         let input = Pipe(), output = Pipe(), errors = Pipe()
         p.standardInput = input; p.standardOutput = output; p.standardError = errors
         p.qualityOfService = .utility
         do { try p.run() } catch {
-            completion(CoreResult(output:nil, entries:[], seconds:0, error:error.localizedDescription, kind:"error")); return
+            completion(CoreResult(output:nil, entries:[], seconds:0, error:error.localizedDescription, kind:"error")); return nil
         }
-        process = p
+        tasks[id] = p
         let data = (try? JSONSerialization.data(withJSONObject: request)) ?? Data()
         input.fileHandleForWriting.write(data); try? input.fileHandleForWriting.close()
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             var buffer = Data(), entries: [ArchiveEntry] = []
             var result: [String:Any] = [:], failure: [String:Any] = [:]
             let stream = output.fileHandleForReading
@@ -602,8 +615,12 @@ final class CoreRunner {
             let path = result["output"] as? String
             let response = CoreResult(output:path.map { URL(fileURLWithPath:$0) }, entries:entries,
                 seconds:result["seconds"] as? Double ?? 0, error:error, kind:failure["kind"] as? String ?? "error")
-            DispatchQueue.main.async { self.process = nil; completion(response) }
+            DispatchQueue.main.async { [weak self] in
+                self?.tasks.removeValue(forKey: id)
+                completion(response)
+            }
         }
+        return id
     }
 }
 

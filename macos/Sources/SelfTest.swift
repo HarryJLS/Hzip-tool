@@ -258,7 +258,7 @@ extension AppDelegate {
             case 6:
                 let file = temp.appendingPathComponent("restored-zstd/测试资料/中文 文档.txt")
                 requireSelfTest((try! String(contentsOf:file,encoding:.utf8)) == text)
-                let sources = ["service-one","service-two"].map { temp.appendingPathComponent($0) }
+                let sources = ["service-one","service-two","service-three"].map { temp.appendingPathComponent($0) }
                 for folder in sources {
                     try! FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
                     for name in ["keep.txt","ignored.tmp",".localized"] {
@@ -266,9 +266,9 @@ extension AppDelegate {
                     }
                 }
                 stage = 7; self.application(NSApp,open:[FinderRequest(command:"separate-zip",urls:sources).url])
-                requireSelfTest(self.runner.busy && !self.window.isVisible && !self.shouldShowSetup && self.compressionProgress.isVisible)
+                requireSelfTest(self.runner.taskCount == 2 && self.activeTasks.count == 2 && self.pendingCompressions.count == 1 && !self.window.isVisible && !self.shouldShowSetup && self.compressionProgress.isVisible)
             default:
-                requireSelfTest(separateCount == 0 ? self.compressionProgress.isVisible : !self.compressionProgress.isVisible)
+                requireSelfTest(separateCount < 2 ? self.compressionProgress.isVisible : !self.compressionProgress.isVisible)
                 let date = DateFormatter(); date.dateFormat = "yyyy-MM-dd"
                 requireSelfTest(result.output!.lastPathComponent.contains(date.string(from:Date())))
                 let check = Process(), output = Pipe()
@@ -279,7 +279,7 @@ extension AppDelegate {
                 check.waitUntilExit()
                 requireSelfTest(check.terminationStatus == 0 && listing.contains("keep.txt") && !listing.contains("ignored.tmp") && !listing.contains(".localized"))
                 separateCount += 1
-                if separateCount < 2 { return }
+                if separateCount < 3 { return }
                 let cached = self.previewDirectories
                 requireSelfTest(self.previewCacheSize() > 0)
                 self.clearPreviewCache()
@@ -288,7 +288,7 @@ extension AppDelegate {
                 requireSelfTest(FileManager.default.fileExists(atPath:archivePath.path))
                 try? FileManager.default.removeItem(at:temp)
                 self.settings.removePersistentDomain(forName:suite)
-                print("AppKit integration: Finder command URL routing, custom/encrypted menu preparation, invalid action rejection, settings-link fallback, permission-sheet primary action, check on return, no automatic retry, revoked-access recheck, setup suppression / defer / completion, permission-help toggle, completion eligibility, independent output-opening preferences and migration, background preference, preview-cache cleanup, read/write permission checks, compression controls, encrypted 7Z / Zstandard ZIP, archive list, search, preview, extraction, separate batch compression from Finder command, excludes and date naming passed.")
+                print("AppKit integration: Finder command URL routing, custom/encrypted menu preparation, invalid action rejection, settings-link fallback, permission-sheet primary action, check on return, no automatic retry, revoked-access recheck, setup suppression / defer / completion, permission-help toggle, completion eligibility, independent output-opening preferences and migration, background preference, preview-cache cleanup, read/write permission checks, compression controls, encrypted 7Z / Zstandard ZIP, archive list, search, preview, extraction, concurrent separate batch compression from Finder command, excludes and date naming passed.")
                 exit(0)
             }
         }
