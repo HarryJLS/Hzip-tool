@@ -29,10 +29,26 @@ extension AppDelegate {
         registerSettings()
         requireSelfTest(!defaults.bool(forKey:"openAfterCompression") && !defaults.bool(forKey:"openAfterExtraction"))
         let originalSize = root.bounds.size, originalAppearance = window.appearance
+        let originalSidebarWidth = sidebarWidth
+        resizeSidebar(to:340)
+        requireSelfTest(sidebarWidth == min(340,root.bounds.width-730))
+        requireSelfTest(scroll.frame.minX == sidebarWidth && sidebarDivider.frame.midX == sidebarWidth)
+        requireSelfTest(navigation["compress"]!.frame.width == sidebarWidth-28)
+        let passivePoint = sidebar.convert(NSPoint(x:100,y:570),to:root)
+        requireSelfTest(sidebar.hitTest(passivePoint) === sidebar)
+        let navigationButton = navigation["compress"]!
+        let navigationPoint = sidebar.convert(NSPoint(x:navigationButton.frame.midX,y:navigationButton.frame.midY),to:root)
+        requireSelfTest(sidebar.hitTest(navigationPoint) === navigationButton)
+        let dragStart = sidebarWidth
+        sidebarDivider.mouseDown(with:NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:dragStart,y:100),modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
+        sidebarDivider.mouseDragged(with:NSEvent.mouseEvent(with:.leftMouseDragged,location:NSPoint(x:dragStart-40,y:100),modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!)
+        requireSelfTest(sidebarWidth == max(212,dragStart-40))
+        sidebarDivider.onFinish?(); requireSelfTest(defaults.double(forKey:"sidebarWidth") == Double(sidebarWidth))
+        resizeSidebar(to:0); requireSelfTest(sidebarWidth == 212)
         for appearance in [NSAppearance.Name.aqua,.darkAqua] {
             window.appearance = NSAppearance(named:appearance)
             for size in [NSSize(width:970,height:730),NSSize(width:1060,height:790),NSSize(width:1280,height:860)] {
-                window.setContentSize(size); layout()
+                window.setContentSize(size); resizeSidebar(to:340)
                 for pane in 0...2 {
                     preferencePane = pane; navigate("preferences"); root.layoutSubtreeIfNeeded()
                     let views = descendants(of:body)
@@ -51,7 +67,7 @@ extension AppDelegate {
                 }
             }
         }
-        window.appearance = originalAppearance; window.setContentSize(originalSize); layout(); preferencePane = 0
+        window.appearance = originalAppearance; window.setContentSize(originalSize); resizeSidebar(to:originalSidebarWidth); preferencePane = 0
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("FastZip-UI-test-"+UUID().uuidString)
         let source = temp.appendingPathComponent("测试资料")
         let text = String(repeating:"FastZip 原生界面测试\n",count:10000)
@@ -102,7 +118,10 @@ extension AppDelegate {
         requireSelfTest(preferencePane == 0)
         let toggles = descendants(of:body).compactMap { $0 as? ActionToggle }
         let help = toggles.first { $0.identifier?.rawValue == "permissionHelp" }!
-        help.performClick(nil); requireSelfTest(!defaults.bool(forKey:"permissionHelp"))
+        requireSelfTest(help.subviews.isEmpty && help.isBordered == false)
+        requireSelfTest(help.acceptsFirstResponder && help.accessibilityValue() as? Int == 1)
+        help.keyDown(with:NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,characters:" ",charactersIgnoringModifiers:" ",isARepeat:false,keyCode:49)!)
+        requireSelfTest(!defaults.bool(forKey:"permissionHelp"))
         help.performClick(nil); requireSelfTest(defaults.bool(forKey:"permissionHelp"))
         let helpRow = help.superview as! SettingRowView
         helpRow.mouseDown(with:NSEvent.mouseEvent(with:.leftMouseDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
@@ -115,6 +134,7 @@ extension AppDelegate {
         preferencePane = 1; navigate("preferences")
         let ruleInput = descendants(of:body).compactMap { $0 as? NSTextField }.first { $0.isEditable }!
         ruleInput.stringValue = "*.log, node_modules"
+        resizeSidebar(to:300); requireSelfTest(ruleInput.stringValue == "*.log, node_modules")
         controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:ruleInput))
         requireSelfTest(preferenceSaveLabel?.stringValue == "规则待保存" && defaults.string(forKey:"customExcludes") == "*.tmp")
         requireSelfTest(NSApp.sendAction(ruleInput.action!,to:ruleInput.target,from:ruleInput))

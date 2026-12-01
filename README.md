@@ -4,7 +4,7 @@
 
 支持 **macOS 13 及以上**，提供 Apple Silicon 和 Intel 两种安装包。
 
-1.0.0 正式版新增应用内更新与安装回滚，重绘通用设置界面。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+1.0.1 新增可调宽度侧栏与侧栏拖窗，统一淡蓝玻璃界面和淡绿进度样式。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 下载与安装
 
@@ -168,10 +168,14 @@ build/update-test build/Hzip-tool.app
 - `FinderRequestTest.swift`：右键请求的中文、空格、特殊字符与换行文件名往返，拒绝无效请求，按单文件、多文件和压缩包显示菜单。
 - `UpdateTest.swift`：版本比较、架构选择、受信任下载地址、校验值、ZIP 路径与资源分支、真实应用签名、安装替换和失败回滚；`--self-test` 另覆盖更新检测、真实 ZIP 下载准备、空闲等待、设置开关、限频、HTTP / JSON 错误和取消。测试使用隔离 Release 响应与本机构建包，不向 GitHub 发布测试版本。
 - `--self-test`：AppKit 集成测试，覆盖设置链接的回退、权限弹窗的默认按钮、返回后检查、重试前权限撤销、引导的稍后设置与关闭提醒、设置迁移、压缩/解压独立设置、权限帮助开关、预览缓存清理，以及压缩、搜索、预览与解压。失败以明确错误和退出码结束，不触发 macOS 崩溃报告。
-- `--render-preview build/previews`：导出原生界面、首次引导与权限弹窗的实际渲染结果；可加 `--preview-appearance dark` / `light` 和 `--preview-compact` 验证深浅色及最小窗口。
+- `--render-preview build/previews`：导出原生界面、首次引导与权限弹窗的实际渲染结果；可加 `--preview-appearance dark` / `light`、`--preview-compact` 和 `--preview-sidebar-width 340` 验证深浅色、最小窗口及侧栏调宽；`extract-progress.png` 展示淡绿色任务进度。
 - `python3 scripts/benchmark.py`：可复现的 64 MiB 数据集性能采样。
 - `python3 scripts/compare_compression.py`：五类数据、每项三次、取中位数，逐个产物通过 7-Zip 完整性检查。
 - 详细实测记录见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+
+### 界面与侧栏
+
+各页面统一采用淡蓝色半透明玻璃材质，设置开关的开启状态和任务进度使用淡绿色，并适配深色外观。按住左侧栏的空白或品牌区域可拖动窗口；拖动侧栏右边缘可调整宽度，松开后自动记住宽度。窗口较小时会限制侧栏宽度，以保证内容可用。
 
 ## 当前边界
 

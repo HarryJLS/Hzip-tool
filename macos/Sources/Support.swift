@@ -2,20 +2,7 @@ import AppKit
 import Security
 import QuartzCore
 
-let accent = NSColor(name:NSColor.Name("HzipAccent")) { appearance in
-    appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
-        ? NSColor(srgbRed:0.43,green:0.67,blue:1,alpha:1)
-        : NSColor(srgbRed:0.16,green:0.34,blue:0.88,alpha:1)
-}
-let savedInk = NSColor(name:NSColor.Name("HzipSaved")) { appearance in
-    appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
-        ? NSColor(srgbRed:0.36,green:0.85,blue:0.76,alpha:1)
-        : NSColor(srgbRed:0.02,green:0.43,blue:0.39,alpha:1)
-}
-let ink = NSColor.labelColor
-let muted = NSColor.secondaryLabelColor
-
-/// Settings use solid, quiet surfaces so the blue and mint stay consistent over any desktop.
+/// Shared blue glass and mint palette, with matching dark appearance colors.
 enum PreferencePalette {
     static func adaptive(_ name: String, light: UInt32, dark: UInt32) -> NSColor {
         NSColor(name:NSColor.Name("HzipPreference"+name)) { appearance in
@@ -24,12 +11,12 @@ enum PreferencePalette {
                            green:CGFloat((hex >> 8) & 255)/255,blue:CGFloat(hex & 255)/255,alpha:1)
         }
     }
-    static let background = adaptive("Background",light:0xF3F8FB,dark:0x18252D)
-    static let sidebar = adaptive("Sidebar",light:0xEAF3F8,dark:0x1C2D37)
-    static let surface = adaptive("Surface",light:0xFFFFFF,dark:0x24343D)
+    static let background = adaptive("Background",light:0xEAF4FC,dark:0x152633)
+    static let sidebar = adaptive("Sidebar",light:0xDDECF8,dark:0x1B3040)
+    static let surface = adaptive("Surface",light:0xF5FAFF,dark:0x243C4C)
     static let blueWash = adaptive("BlueWash",light:0xE4F1FA,dark:0x2C4453)
     static let mintWash = adaptive("MintWash",light:0xEAF6F0,dark:0x283F38)
-    static let blue = adaptive("Blue",light:0x326A8C,dark:0xA4D4EF)
+    static let blue = adaptive("Blue",light:0x367AA8,dark:0xA4D4EF)
     static let green = adaptive("Green",light:0x33765D,dark:0xA4DCC1)
     static let text = adaptive("Text",light:0x263D4B,dark:0xE4EEF3)
     static let secondary = adaptive("Secondary",light:0x647985,dark:0xAEBDC6)
@@ -38,21 +25,20 @@ enum PreferencePalette {
     static let switchOff = adaptive("SwitchOff",light:0xDCE6EB,dark:0x536671)
 }
 
-final class PreferenceSurfaceView: FlippedView {
-    var highlighted = false
-    var fill: NSColor = PreferencePalette.surface
-    override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:12,yRadius:12)
-        (highlighted ? PreferencePalette.mintWash : fill).setFill(); shape.fill()
-        (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? NSColor.separatorColor : PreferencePalette.border).setStroke()
-        shape.lineWidth = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 1.5 : 0.7; shape.stroke()
-    }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+let accent = PreferencePalette.blue
+let savedInk = PreferencePalette.green
+let ink = PreferencePalette.text
+let muted = PreferencePalette.secondary
+
+final class PreferenceSurfaceView: SurfaceView {
+    var highlighted = false { didSet { updateFinish() } }
+    var fill: NSColor = PreferencePalette.surface { didSet { updateFinish() } }
+    private func updateFinish() { glassTint = highlighted ? PreferencePalette.mintWash : fill }
 }
 
 final class PreferenceStatusLabel: NSTextField {
     override func draw(_ dirtyRect: NSRect) {
-        PreferencePalette.mintWash.setFill()
+        PreferencePalette.mintWash.withAlphaComponent(0.65).setFill()
         NSBezierPath(roundedRect:bounds,xRadius:13,yRadius:13).fill()
         super.draw(dirtyRect)
     }
@@ -61,7 +47,8 @@ final class PreferenceStatusLabel: NSTextField {
 
 class FlippedView: NSView { override var isFlipped: Bool { true } }
 /// Native blur with a translucent wash keeps text readable without hiding the backdrop.
-final class SurfaceView: FlippedView {
+class SurfaceView: FlippedView {
+    var glassTint: NSColor = PreferencePalette.surface { didSet { finish.tint = glassTint; finish.needsDisplay = true } }
     private let effect = NSVisualEffectView()
     private let finish = GlassFinish()
     override init(frame: NSRect) {
@@ -71,7 +58,7 @@ final class SurfaceView: FlippedView {
         layer?.shadowOpacity = 0.06; layer?.shadowRadius = 12; layer?.shadowOffset = CGSize(width:0,height:-3)
         effect.frame = bounds; effect.autoresizingMask = [.width,.height]
         effect.material = .hudWindow; effect.blendingMode = .withinWindow; effect.state = .followsWindowActiveState
-        effect.alphaValue = 0.72
+        effect.alphaValue = 0.38
         effect.wantsLayer = true; effect.layer?.cornerRadius = 16; effect.layer?.masksToBounds = true
         addSubview(effect)
         finish.frame = bounds; finish.autoresizingMask = [.width,.height]; addSubview(finish)
@@ -82,15 +69,16 @@ final class SurfaceView: FlippedView {
 }
 
 private final class GlassFinish: FlippedView {
+    var tint = PreferencePalette.surface
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
         let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:16,yRadius:16)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-            NSColor.controlBackgroundColor.setFill(); shape.fill()
+            tint.setFill(); shape.fill()
         } else {
-            NSGradient(starting:NSColor.white.withAlphaComponent(dark ? 0.075 : 0.48),
-                       ending:NSColor.white.withAlphaComponent(dark ? 0.025 : 0.24))?.draw(in:shape,angle:90)
+            NSGradient(starting:tint.withAlphaComponent(dark ? 0.45 : 0.54),
+                       ending:tint.withAlphaComponent(dark ? 0.25 : 0.28))?.draw(in:shape,angle:90)
         }
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         (contrast ? NSColor.separatorColor : NSColor.white.withAlphaComponent(dark ? 0.17 : 0.72)).setStroke()
@@ -101,20 +89,18 @@ private final class GlassFinish: FlippedView {
 
 /// A restrained blue/teal glow beneath the native materials, rather than an opaque canvas.
 final class AmbientView: FlippedView {
-    var freshStyle = false { didSet { needsDisplay = true } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
-        if freshStyle { PreferencePalette.background.setFill(); bounds.fill(); return }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else {
-            NSColor.windowBackgroundColor.setFill(); bounds.fill(); return
+            PreferencePalette.background.setFill(); bounds.fill(); return
         }
         let dark = effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
-        NSColor.windowBackgroundColor.withAlphaComponent(dark ? 0.42 : 0.24).setFill(); bounds.fill()
+        PreferencePalette.background.withAlphaComponent(dark ? 0.55 : 0.38).setFill(); bounds.fill()
         let glows: [(NSColor,NSPoint,CGFloat)] = [
-            (.systemBlue,NSPoint(x:bounds.width*0.26,y:bounds.height*0.12),bounds.width*0.63),
-            (.systemTeal,NSPoint(x:bounds.width*0.95,y:bounds.height*0.75),bounds.width*0.58)]
+            (PreferencePalette.blueWash,NSPoint(x:bounds.width*0.26,y:bounds.height*0.12),bounds.width*0.63),
+            (PreferencePalette.blue,NSPoint(x:bounds.width*0.95,y:bounds.height*0.75),bounds.width*0.58)]
         for (color,center,radius) in glows {
-            NSGradient(starting:color.withAlphaComponent(dark ? 0.18 : 0.13),ending:color.withAlphaComponent(0))?
+            NSGradient(starting:color.withAlphaComponent(dark ? 0.20 : 0.12),ending:color.withAlphaComponent(0))?
                 .draw(fromCenter:center,radius:0,toCenter:center,radius:radius,options:[.drawsBeforeStartingLocation])
         }
     }
@@ -168,7 +154,7 @@ final class PreferenceTabButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:10,yRadius:10)
         if state == .on {
-            PreferencePalette.surface.setFill(); shape.fill()
+            PreferencePalette.surface.withAlphaComponent(0.65).setFill(); shape.fill()
             PreferencePalette.border.setStroke(); shape.lineWidth = 0.7; shape.stroke()
         } else if hovering {
             PreferencePalette.surface.withAlphaComponent(0.5).setFill(); shape.fill()
@@ -193,13 +179,13 @@ final class IconTile: FlippedView {
 class GlassView: FlippedView {
     let effect = NSVisualEffectView()
     private let wash = PreferenceWashView()
-    var freshStyle = false { didSet { wash.isHidden = !freshStyle } }
+    var tint: NSColor = PreferencePalette.sidebar { didSet { wash.tint = tint; wash.needsDisplay = true } }
     init(frame: NSRect = .zero, material: NSVisualEffectView.Material, blending: NSVisualEffectView.BlendingMode = .withinWindow, rounded: Bool = false) {
         super.init(frame:frame)
         effect.frame = bounds; effect.autoresizingMask = [.width,.height]
         effect.material = material; effect.blendingMode = blending; effect.state = .followsWindowActiveState
         addSubview(effect)
-        wash.frame = bounds; wash.autoresizingMask = [.width,.height]; wash.isHidden = true; addSubview(wash)
+        wash.frame = bounds; wash.autoresizingMask = [.width,.height]; addSubview(wash)
         if rounded {
             wantsLayer = true; layer?.cornerRadius = 14; layer?.masksToBounds = true
             layer?.borderWidth = 0.5
@@ -213,10 +199,65 @@ class GlassView: FlippedView {
     }
 }
 private final class PreferenceWashView: FlippedView {
+    var tint = PreferencePalette.sidebar
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) { PreferencePalette.sidebar.setFill(); bounds.fill() }
+    override func draw(_ dirtyRect: NSRect) {
+        tint.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.32).setFill(); bounds.fill()
+    }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
 }
+final class SidebarView: GlassView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        var view: NSView? = hit
+        while let current = view, current !== self {
+            if current is NSControl, !(current is NSTextField), !(current is NSImageView) { return hit }
+            view = current.superview
+        }
+        return self
+    }
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with:event) }
+}
+
+final class SidebarDivider: FlippedView {
+    var onResize: ((CGFloat) -> Void)?
+    var onFinish: (() -> Void)?
+    private var startX: CGFloat = 0, startWidth: CGFloat = 0
+    private var hovering = false
+    override func resetCursorRects() { addCursorRect(bounds,cursor:.resizeLeftRight) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self,userInfo:nil))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func mouseDown(with event: NSEvent) { startX = event.locationInWindow.x; startWidth = frame.midX }
+    override func mouseDragged(with event: NSEvent) { onResize?(startWidth+event.locationInWindow.x-startX) }
+    override func mouseUp(with event: NSEvent) { onFinish?() }
+    override func draw(_ dirtyRect: NSRect) {
+        (hovering ? accent.withAlphaComponent(0.55) : PreferencePalette.border.withAlphaComponent(0.65)).setFill()
+        NSRect(x:bounds.midX-0.5,y:0,width:1,height:bounds.height).fill()
+    }
+}
+
+final class TaskProgressView: FlippedView {
+    var minValue: Double = 0, maxValue: Double = 100
+    var doubleValue: Double = 0 { didSet { needsDisplay = true; setAccessibilityValue(doubleValue) } }
+    override init(frame: NSRect) {
+        super.init(frame:frame); setAccessibilityElement(true); setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("任务进度"); setAccessibilityValue(0)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSBezierPath(roundedRect:bounds,xRadius:bounds.height/2,yRadius:bounds.height/2)
+        PreferencePalette.switchOff.withAlphaComponent(0.55).setFill(); track.fill()
+        let fraction = CGFloat(max(0,min(1,(doubleValue-minValue)/max(1,maxValue-minValue))))
+        guard fraction > 0 else { return }
+        let fill = NSRect(x:0,y:0,width:bounds.width*fraction,height:bounds.height)
+        NSGradient(starting:PreferencePalette.switchOn,ending:PreferencePalette.green)?.draw(in:NSBezierPath(roundedRect:fill,xRadius:bounds.height/2,yRadius:bounds.height/2),angle:0)
+    }
+}
+
 class LayoutView: FlippedView {
     var onLayout: (() -> Void)?
     var onFiles: (([URL]) -> Void)?
@@ -229,12 +270,7 @@ class LayoutView: FlippedView {
 }
 final class ActionButton: NSButton {
     var handler: (() -> Void)?
-    var freshStyle = false {
-        didSet {
-            if freshStyle { isBordered = false; contentTintColor = PreferencePalette.blue; focusRingType = .exterior }
-            needsDisplay = true
-        }
-    }
+    var navigationStyle = false
     private var primaryStyle = false
     private var hovering = false
     convenience init(_ title: String, frame: NSRect, primary: Bool = false, action: @escaping () -> Void) {
@@ -242,46 +278,47 @@ final class ActionButton: NSButton {
         self.title = title; self.handler = action
         bezelStyle = .rounded; target = self; self.action = #selector(performAction)
         font = .systemFont(ofSize: 13, weight: .medium)
+        isBordered = false; contentTintColor = accent; focusRingType = .exterior
         if primary { primaryStyle = true; isBordered = false; contentTintColor = .white; focusRingType = .exterior }
     }
     @objc func performAction() { handler?() }
     override func updateTrackingAreas() {
         super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea)
-        guard primaryStyle || freshStyle else { return }
         addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self,userInfo:nil))
     }
     override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        if freshStyle {
-            let pressed = cell?.isHighlighted == true
-            let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:8,yRadius:8)
-            let fill = primaryStyle ? PreferencePalette.blueWash : PreferencePalette.surface
-            (hovering || pressed ? fill.blended(withFraction:pressed ? 0.12 : 0.06,of:PreferencePalette.blue)! : fill)
-                .withAlphaComponent(isEnabled ? 1 : 0.45).setFill(); shape.fill()
-            PreferencePalette.border.setStroke(); shape.lineWidth = 0.7; shape.stroke()
-            let text = NSAttributedString(string:title,attributes:[.font:font ?? NSFont.systemFont(ofSize:13,weight:.medium),
-                .foregroundColor:PreferencePalette.blue.withAlphaComponent(isEnabled ? 1 : 0.45)])
-            let size = text.size()
-            text.draw(at:NSPoint(x:(bounds.width-size.width)/2,y:(bounds.height-size.height)/2+(pressed ? 1 : 0)))
+        if navigationStyle {
+            let color = contentTintColor ?? ink
+            if hovering || cell?.isHighlighted == true {
+                accent.withAlphaComponent(cell?.isHighlighted == true ? 0.12 : 0.06).setFill()
+                NSBezierPath(roundedRect:bounds,xRadius:7,yRadius:7).fill()
+            }
+            if let icon = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize:14,weight:.medium)) {
+                let tinted = NSImage(size:icon.size,flipped:false) { rect in
+                    icon.draw(in:rect); color.setFill(); rect.fill(using:.sourceIn); return true
+                }
+                tinted.draw(in:NSRect(x:14,y:(bounds.height-18)/2,width:18,height:18))
+            }
+            let text = NSAttributedString(string:title,attributes:[.font:font ?? NSFont.systemFont(ofSize:13),.foregroundColor:color])
+            text.draw(at:NSPoint(x:image == nil ? (bounds.width-text.size().width)/2 : 40,y:(bounds.height-text.size().height)/2))
             return
         }
-        guard primaryStyle else { super.draw(dirtyRect); return }
         let pressed = cell?.isHighlighted == true
-        let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:9,yRadius:9)
-        let opacity: CGFloat = isEnabled ? 1 : 0.35
-        let fill = NSColor(srgbRed:0.16,green:0.34,blue:0.88,alpha:1)
-        NSGradient(starting:fill.blended(withFraction:pressed ? 0.08 : (hovering ? 0.08 : 0.02),of:pressed ? .black : .white)!.withAlphaComponent(opacity),
-                   ending:fill.withAlphaComponent(opacity))?.draw(in:shape,angle:90)
-        NSColor.white.withAlphaComponent(0.18).setStroke(); shape.lineWidth = 0.6; shape.stroke()
-        let text = NSAttributedString(string:title,attributes:[.font:font ?? NSFont.systemFont(ofSize:13,weight:.medium),.foregroundColor:NSColor.white.withAlphaComponent(isEnabled ? 1 : 0.7)])
+        let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:8,yRadius:8)
+        let fill = primaryStyle ? PreferencePalette.blueWash : PreferencePalette.surface
+        (hovering || pressed ? fill.blended(withFraction:pressed ? 0.12 : 0.06,of:accent)! : fill)
+            .withAlphaComponent(isEnabled ? 0.65 : 0.25).setFill(); shape.fill()
+        PreferencePalette.border.setStroke(); shape.lineWidth = 0.7; shape.stroke()
+        let text = NSAttributedString(string:title,attributes:[.font:font ?? NSFont.systemFont(ofSize:13,weight:.medium),
+            .foregroundColor:accent.withAlphaComponent(isEnabled ? 1 : 0.45)])
         let size = text.size()
         text.draw(at:NSPoint(x:(bounds.width-size.width)/2,y:(bounds.height-size.height)/2+(pressed ? 1 : 0)))
     }
-    override var focusRingMaskBounds: NSRect { primaryStyle || freshStyle ? bounds : super.focusRingMaskBounds }
+    override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
-        if primaryStyle || freshStyle { NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:9,yRadius:9).fill() }
-        else { super.drawFocusRingMask() }
+        NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:8,yRadius:8).fill()
     }
 }
 final class ActionCheck: NSButton {
@@ -293,41 +330,43 @@ final class ActionCheck: NSButton {
     }
     @objc func change() { handler?() }
 }
-final class ActionToggle: NSSwitch {
+/// Draw one switch layer; an NSSwitch overlay leaves the native track visible underneath.
+final class ActionToggle: NSButton {
     var handler: (() -> Void)?
-    private let finish = PreferenceSwitchFinish()
-    var freshStyle = false { didSet { finish.isHidden = !freshStyle; finish.needsDisplay = true } }
-    override var state: NSControl.StateValue { didSet { finish.needsDisplay = true } }
+    override var state: NSControl.StateValue {
+        didSet { needsDisplay = true; setAccessibilityValue(state == .on ? 1 : 0) }
+    }
     init(key: String, on: Bool, frame: NSRect) {
         super.init(frame:frame)
-        identifier = NSUserInterfaceItemIdentifier(key)
-        state = on ? .on : .off
-        target = self; action = #selector(change)
-        finish.toggle = self; finish.frame = bounds; finish.autoresizingMask = [.width,.height]
-        finish.isHidden = true; addSubview(finish)
+        title = ""; isBordered = false; setButtonType(.pushOnPushOff)
+        identifier = NSUserInterfaceItemIdentifier(key); state = on ? .on : .off
+        target = self; action = #selector(change); focusRingType = .exterior
+        setAccessibilityRole(.checkBox); setAccessibilityValue(on ? 1 : 0)
     }
     required init?(coder: NSCoder) { fatalError() }
-    @objc func change() { finish.needsDisplay = true; handler?() }
-    fileprivate func drawFreshSwitch() {
-        let track = NSRect(x:2,y:(bounds.height-24)/2,width:44,height:24)
+    @objc private func change() { needsDisplay = true; handler?() }
+    override var acceptsFirstResponder: Bool { isEnabled }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 { if isEnabled { performClick(nil) } }
+        else { super.keyDown(with:event) }
+    }
+    override func resetCursorRects() { if isEnabled { addCursorRect(bounds,cursor:.pointingHand) } }
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSRect(x:(bounds.width-44)/2,y:(bounds.height-24)/2,width:44,height:24)
         let shape = NSBezierPath(roundedRect:track,xRadius:12,yRadius:12)
-        (state == .on ? PreferencePalette.switchOn : PreferencePalette.switchOff)
-            .withAlphaComponent(isEnabled ? 1 : 0.45).setFill(); shape.fill()
+        let fill = state == .on ? PreferencePalette.switchOn : PreferencePalette.switchOff
+        fill.withAlphaComponent(isEnabled ? 0.95 : 0.4).setFill(); shape.fill()
+        (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? ink : PreferencePalette.border).setStroke()
+        shape.lineWidth = 0.8; shape.stroke()
         let knob = NSRect(x:state == .on ? track.maxX-22 : track.minX+2,y:track.minY+2,width:20,height:20)
-        NSColor.white.withAlphaComponent(isEnabled ? 1 : 0.65).setFill()
-        NSBezierPath(ovalIn:knob).fill()
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow(); shadow.shadowColor = NSColor.black.withAlphaComponent(0.12)
+        shadow.shadowBlurRadius = 2; shadow.shadowOffset = NSSize(width:0,height:-1); shadow.set()
+        NSColor.white.withAlphaComponent(isEnabled ? 1 : 0.65).setFill(); NSBezierPath(ovalIn:knob).fill()
+        NSGraphicsContext.restoreGraphicsState()
     }
-    override var focusRingMaskBounds: NSRect { freshStyle ? bounds : super.focusRingMaskBounds }
-    override func drawFocusRingMask() {
-        if freshStyle { NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:13,yRadius:13).fill() }
-        else { super.drawFocusRingMask() }
-    }
-}
-private final class PreferenceSwitchFinish: FlippedView {
-    weak var toggle: ActionToggle?
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) { toggle?.drawFreshSwitch() }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect:bounds,xRadius:13,yRadius:13).fill() }
 }
 func label(_ text: String, _ frame: NSRect, size: CGFloat = 13, weight: NSFont.Weight = .regular, color: NSColor = ink) -> NSTextField {
     let v = NSTextField(labelWithString: text); v.frame = frame

@@ -23,7 +23,9 @@ final class PreviewWindow: NSWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     var window: NSWindow!
     let root = LayoutView(), header = FlippedView(), scroll = NSScrollView(), body = FlippedView()
-    let sidebar = GlassView(material:.sidebar,blending:.behindWindow)
+    let sidebar = SidebarView(material:.sidebar,blending:.behindWindow)
+    let sidebarDivider = SidebarDivider()
+    var sidebarWidth: CGFloat = 212
     let backdrop = NSVisualEffectView()
     let ambient = AmbientView(), footer = GlassView(material:.headerView)
     var preferenceSaveLabel: NSTextField?
@@ -43,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     let runner = CoreRunner()
     var page = "compress"
     var navigation: [String:ActionButton] = [:]
-    var heading: NSTextField!, subtitle: NSTextField!, statusLabel: NSTextField!, progressBar: NSProgressIndicator!, cancelButton: ActionButton!
+    var heading: NSTextField!, subtitle: NSTextField!, statusLabel: NSTextField!, progressBar: TaskProgressView!, cancelButton: ActionButton!
     var inputs: [URL] = [], archive: URL?, entries: [ArchiveEntry] = [], visibleEntries: [ArchiveEntry] = []
     var inputTable: NSTableView?, archiveTable: ArchiveTable?, search: NSSearchField?
     var outputField: NSTextField?, passwordField: NSSecureTextField?, splitField: NSTextField?
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         NSAppleEventManager.shared().setEventHandler(self,andSelector:#selector(receiveFinderURL(_:withReplyEvent:)),
             forEventClass:AEEventClass(kInternetEventClass),andEventID:AEEventID(kAEGetURL))
         registerSettings()
+        sidebarWidth = CGFloat(defaults.object(forKey:"sidebarWidth") as? Double ?? 212)
         window = PreviewWindow(contentRect:NSRect(x:0,y:0,width:1060,height:790),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         (window as! PreviewWindow).previewOwner = self
         window.title = "Hzip-tool"; window.minSize = NSSize(width:970,height:730); window.delegate = self
@@ -79,8 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         window.isReleasedWhenClosed = false; window.center(); window.contentView = root
         backdrop.material = .underWindowBackground; backdrop.blendingMode = .behindWindow
         backdrop.state = .followsWindowActiveState; root.addSubview(backdrop)
-        root.addSubview(ambient); root.addSubview(sidebar); root.addSubview(header); root.addSubview(scroll); root.addSubview(footer)
-        footer.effect.alphaValue = 0.65
+        root.addSubview(ambient); root.addSubview(sidebar); root.addSubview(header); root.addSubview(scroll); root.addSubview(footer); root.addSubview(sidebarDivider)
+        footer.effect.alphaValue = 0.38
+        sidebarDivider.onResize = { [weak self] value in self?.resizeSidebar(to:value) }
+        sidebarDivider.onFinish = { [weak self] in
+            guard let self = self else { return }; self.defaults.set(Double(self.sidebarWidth),forKey:"sidebarWidth")
+        }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(accessibilityDisplayChanged),
             name:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil)
         root.registerForDraggedTypes([.fileURL])
@@ -94,8 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         header.addSubview(heading); header.addSubview(subtitle)
         buildSidebar()
         statusLabel = label("就绪 · 所有文件均在本机处理",NSRect(x:245,y:0,width:520,height:18),size:11,color:muted)
-        progressBar = NSProgressIndicator(frame:NSRect(x:245,y:0,width:620,height:4)); progressBar.minValue = 0; progressBar.maxValue = 100
-        progressBar.isIndeterminate = false; progressBar.isHidden = true
+        progressBar = TaskProgressView(frame:NSRect(x:245,y:0,width:620,height:4)); progressBar.minValue = 0; progressBar.maxValue = 100
+        progressBar.isHidden = true
         cancelButton = ActionButton("取消任务",frame:NSRect(x:0,y:0,width:95,height:28)) { [weak self] in self?.runner.cancel() }
         cancelButton.isHidden = true
         root.addSubview(statusLabel); root.addSubview(progressBar); root.addSubview(cancelButton)
@@ -112,23 +119,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         startUpdateChecks()
     }
 
+    func resizeSidebar(to value: CGFloat) {
+        sidebarWidth = min(max(212,value),min(340,max(212,root.bounds.width-730)))
+        layout()
+    }
     func layout() {
         let w = root.bounds.width, h = root.bounds.height
+        sidebarWidth = min(max(212,sidebarWidth),min(340,max(212,w-730)))
+        let contentWidth = w-sidebarWidth
         backdrop.frame = root.bounds; ambient.frame = root.bounds
-        sidebar.frame = NSRect(x:0,y:0,width:212,height:h)
+        sidebar.frame = NSRect(x:0,y:0,width:sidebarWidth,height:h)
+        sidebarDivider.frame = NSRect(x:sidebarWidth-4,y:0,width:8,height:h)
         let headerHeight: CGFloat = page == "preferences" ? 164 : 104
-        header.frame = NSRect(x:212,y:0,width:w-212,height:headerHeight)
-        scroll.frame = NSRect(x:212,y:headerHeight,width:w-212,height:h-headerHeight-50)
-        footer.frame = NSRect(x:212,y:h-50,width:w-212,height:50)
+        header.frame = NSRect(x:sidebarWidth,y:0,width:contentWidth,height:headerHeight)
+        scroll.frame = NSRect(x:sidebarWidth,y:headerHeight,width:contentWidth,height:h-headerHeight-50)
+        footer.frame = NSRect(x:sidebarWidth,y:h-50,width:contentWidth,height:50)
         body.frame.size.width = scroll.contentSize.width
-        heading?.frame.size.width = w-292
-        subtitle?.frame.size.width = w-292
-        preferenceSaveLabel?.frame.origin.x = w-212-174
-        statusLabel?.frame.origin.y = h-32
-        progressBar?.frame = NSRect(x:245,y:h-11,width:w-375,height:4)
+        heading?.frame.size.width = contentWidth-80
+        subtitle?.frame.size.width = contentWidth-80
+        preferenceSaveLabel?.frame.origin.x = contentWidth-174
+        preferenceTabs?.frame.size.width = contentWidth-60
+        statusLabel?.frame = NSRect(x:sidebarWidth+33,y:h-32,width:max(0,contentWidth-235),height:18)
+        progressBar?.frame = NSRect(x:sidebarWidth+33,y:h-11,width:contentWidth-163,height:4)
         cancelButton?.frame.origin = NSPoint(x:w-112,y:h-39)
         if startButton?.superview == root { startButton?.frame.origin = NSPoint(x:w-180,y:h-43) }
-        navigation["about"]?.frame.origin.y = h-76
+        for (id,button) in navigation {
+            button.frame.size.width = sidebarWidth-28
+            if id == "about" { button.frame.origin.y = h-76 }
+        }
     }
     @objc func accessibilityDisplayChanged() {
         func invalidate(_ view: NSView) {
@@ -146,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         for (i,item) in items.enumerated() {
             let y: CGFloat = CGFloat(i < 4 ? 145+i*45 : 364+(i-4)*45)
             let button = ActionButton(item.1,frame:NSRect(x:14,y:y,width:184,height:38)) { [weak self] in self?.navigate(item.0) }
+            button.navigationStyle = true; button.autoresizingMask = [.width]
             button.isBordered = false; button.alignment = .left; button.imagePosition = .imageLeading
             button.image = NSImage(systemSymbolName:item.2,accessibilityDescription:item.1)
             button.imageHugsTitle = true; button.font = .systemFont(ofSize:13,weight:.medium)
@@ -154,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         }
         sidebar.addSubview(label("偏好设置",NSRect(x:24,y:331,width:160,height:18),size:11,color:muted))
         let about = ActionButton("关于 Hzip-tool",frame:NSRect(x:14,y:690,width:184,height:38)) { [weak self] in self?.navigate("about") }
+        about.navigationStyle = true; about.autoresizingMask = [.width]
         about.isBordered = false; about.contentTintColor = muted
         sidebar.addSubview(about); navigation["about"] = about
     }
@@ -191,11 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         body.subviews.forEach { $0.removeFromSuperview() }
         preferenceSaveLabel?.removeFromSuperview(); preferenceSaveLabel = nil
         preferenceTabs?.removeFromSuperview(); preferenceTabs = nil
-        let fresh = page == "preferences"
-        ambient.freshStyle = fresh; sidebar.freshStyle = fresh; footer.freshStyle = fresh
-        heading.textColor = fresh ? PreferencePalette.text : ink
-        subtitle.textColor = fresh ? PreferencePalette.secondary : muted
-        heading.font = .systemFont(ofSize:fresh ? 26 : 25,weight:.semibold)
+        heading.textColor = ink
+        subtitle.textColor = muted
+        heading.font = .systemFont(ofSize:26,weight:.semibold)
         layout()
         body.frame.size.height = 630
         inputTable = nil; archiveTable = nil; search = nil; startButton = nil
@@ -203,9 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         algorithmControl = nil; algorithmHint = nil
         for (id,button) in navigation {
             root.effectiveAppearance.performAsCurrentDrawingAppearance {
-                button.layer?.backgroundColor = (id == page ? (fresh ? PreferencePalette.surface : accent.withAlphaComponent(0.14)) : NSColor.clear).cgColor
+                button.layer?.backgroundColor = (id == page ? PreferencePalette.surface.withAlphaComponent(0.55) : NSColor.clear).cgColor
             }
-            button.contentTintColor = fresh ? (id == page ? PreferencePalette.blue : PreferencePalette.secondary) : (id == page ? accent : (id == "about" ? muted : ink))
+            button.contentTintColor = id == page ? accent : muted
         }
         switch page {
         case "compress": showCompress()
@@ -225,12 +243,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     func section(_ text: String, at y: CGFloat) { body.addSubview(label(text,NSRect(x:30,y:y,width:width-60,height:24),size:14,weight:.semibold)) }
     func addCard(y: CGFloat, height: CGFloat) -> FlippedView {
         let frame = NSRect(x:30,y:y,width:width-60,height:height)
-        let v: FlippedView = page == "preferences" ? PreferenceSurfaceView(frame:frame) : card(frame)
+        let v: FlippedView = PreferenceSurfaceView(frame:frame)
         v.autoresizingMask = [.width]; body.addSubview(v); return v
     }
     @discardableResult func action(_ text: String, x: CGFloat, y: CGFloat, w: CGFloat = 120, primary: Bool = false, in view: NSView? = nil, _ handler: @escaping () -> Void) -> ActionButton {
         let b = ActionButton(text,frame:NSRect(x:x,y:y,width:w,height:34),primary:primary,action:handler)
-        b.freshStyle = page == "preferences"
         (view ?? body).addSubview(b); return b
     }
 
@@ -544,11 +561,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
             }
             operationObserver?(result); return
         }
+        footer.tint = PreferencePalette.mintWash
+        statusLabel.textColor = PreferencePalette.green
         startButton?.isEnabled = false; progressBar.isHidden = false; progressBar.doubleValue = 0; cancelButton.isHidden = false
         startButton?.isHidden = true
         statusLabel.stringValue = "正在处理 \(name)…"
         runner.run(request,progress:{ [weak self] pct,message in self?.progressBar.doubleValue = pct; self?.statusLabel.stringValue = "\(message)  \(Int(pct))%" }) { [weak self] result in
             guard let self = self else { return }
+            self.footer.tint = PreferencePalette.sidebar
+            self.statusLabel.textColor = muted
             self.progressBar.isHidden = true; self.cancelButton.isHidden = true
             self.startButton?.isHidden = false
             self.startButton?.isEnabled = self.page == "compress" ? !self.inputs.isEmpty : self.archive != nil

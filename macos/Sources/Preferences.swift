@@ -78,7 +78,6 @@ extension AppDelegate {
         hint.maximumNumberOfLines = 2; hint.lineBreakMode = .byWordWrapping
         hint.autoresizingMask = [.width]; hint.toolTip = detail; row.addSubview(hint)
         let toggle = ActionToggle(key:key,on:defaults.bool(forKey:key),frame:NSRect(x:view.bounds.width-69,y:(rowHeight-26)/2,width:49,height:26))
-        toggle.freshStyle = page == "preferences"
         toggle.autoresizingMask = [.minXMargin]; toggle.setAccessibilityLabel(name); toggle.setAccessibilityHelp(detail)
         toggle.handler = { [weak self,weak toggle] in
             self?.defaults.set(toggle?.state == .on,forKey:key)

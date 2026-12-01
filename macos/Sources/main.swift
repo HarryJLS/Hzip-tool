@@ -15,6 +15,8 @@ withExtendedLifetime(delegate) {
             delegate.window.appearance = NSAppearance(named:CommandLine.arguments[appearanceIndex+1] == "dark" ? .darkAqua : .aqua)
         }
         if CommandLine.arguments.contains("--preview-compact") { delegate.window.setContentSize(NSSize(width:970,height:730)); delegate.layout() }
+        if let sidebarIndex = CommandLine.arguments.firstIndex(of:"--preview-sidebar-width"), CommandLine.arguments.count > sidebarIndex+1,
+           let sidebarWidth = Double(CommandLine.arguments[sidebarIndex+1]) { delegate.resizeSidebar(to:CGFloat(sidebarWidth)) }
         let folder = URL(fileURLWithPath:CommandLine.arguments[index+1])
         try! FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         for page in ["compress","extract","archive","preferences","preferences-updates","preferences-files","preferences-files-rules","preferences-performance","passwords","services","services-opening","services-details","about"] {
@@ -32,6 +34,15 @@ withExtendedLifetime(delegate) {
             delegate.root.cacheDisplay(in:delegate.root.bounds,to:bitmap)
             try! bitmap.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent(page+".png"))
         }
+        delegate.navigate("extract")
+        delegate.footer.tint = PreferencePalette.mintWash
+        delegate.progressBar.isHidden = false; delegate.progressBar.doubleValue = 42
+        delegate.statusLabel.stringValue = "正在解压…  42%"; delegate.statusLabel.textColor = PreferencePalette.green
+        delegate.startButton?.isHidden = true; delegate.cancelButton.isHidden = false
+        delegate.root.layoutSubtreeIfNeeded()
+        let progressImage = delegate.root.bitmapImageRepForCachingDisplay(in:delegate.root.bounds)!
+        delegate.root.cacheDisplay(in:delegate.root.bounds,to:progressImage)
+        try! progressImage.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent("extract-progress.png"))
         let setup = delegate.makeSetupContent()
         setup.appearance = delegate.window.appearance
         let bitmap = setup.bitmapImageRepForCachingDisplay(in:setup.bounds)!
