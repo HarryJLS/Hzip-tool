@@ -15,6 +15,7 @@ struct ActiveTaskState {
 }
 
 struct PendingCompression {
+    let id: UUID = UUID()
     let request: [String:Any]
     let name: String
     let record: Bool
@@ -35,6 +36,27 @@ final class PreviewWindow: NSWindow {
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { previewOwner?.previewURL != nil }
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = previewOwner; panel.delegate = previewOwner }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = nil; panel.delegate = nil }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            resignTextFieldIfClickedOutside(event)
+        }
+        super.sendEvent(event)
+    }
+    func resignTextFieldIfClickedOutside(_ event: NSEvent) {
+        let activeField: NSView?
+        if let editor = firstResponder as? NSTextView, let owner = editor.delegate as? NSView {
+            activeField = owner
+        } else if let field = firstResponder as? NSTextField {
+            activeField = field
+        } else {
+            activeField = nil
+        }
+        guard let field = activeField, field.window === self else { return }
+        let point = field.convert(event.locationInWindow,from:nil)
+        if !field.visibleRect.contains(point) {
+            makeFirstResponder(nil)
+        }
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
@@ -61,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     var lastSettingsDestination: SettingsDestination?
     let runner = CoreRunner()
     let compressionProgress = CompressionProgressPanel()
+    var compressionProgressDismissed = false
     var activeTasks: [UUID: ActiveTaskState] = [:]
     var taskOrder: [UUID] = []
     var pendingCompressions: [PendingCompression] = []
@@ -75,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
     }
     var page = "compress"
     var navigation: [String:ActionButton] = [:]
-    var heading: NSTextField!, subtitle: NSTextField!, statusLabel: NSTextField!, progressBar: TaskProgressView!, cancelButton: ActionButton!
+    var heading: NSTextField!, subtitle: NSTextField!, statusLabel: NSTextField!, progressBar: TaskProgressView!, cancelButton: ActionButton!, tasksButton: ActionButton!
     var inputs: [URL] = [], archive: URL?, entries: [ArchiveEntry] = [], visibleEntries: [ArchiveEntry] = []
     var inputTable: NSTableView?, archiveTable: ArchiveTable?, search: NSSearchField?
     var outputField: NSTextField?, passwordField: NSSecureTextField?, splitField: NSTextField?
@@ -109,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         window = PreviewWindow(contentRect:NSRect(x:0,y:0,width:1060,height:790),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         (window as! PreviewWindow).previewOwner = self
         window.title = "Hzip-tool"; window.minSize = NSSize(width:970,height:730); window.delegate = self
+        window.initialFirstResponder = nil
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         window.isOpaque = false; window.backgroundColor = .clear
         window.isReleasedWhenClosed = false; window.center(); window.contentView = root
@@ -135,9 +159,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         statusLabel = label("就绪 · 所有文件均在本机处理",NSRect(x:245,y:0,width:520,height:18),size:11,color:muted)
         progressBar = TaskProgressView(frame:NSRect(x:245,y:0,width:620,height:4)); progressBar.minValue = 0; progressBar.maxValue = 100
         progressBar.isHidden = true
-        cancelButton = ActionButton("取消任务",frame:NSRect(x:0,y:0,width:95,height:28)) { [weak self] in self?.cancelAllTasks() }
+        cancelButton = ActionButton("取消任务",frame:NSRect(x:0,y:0,width:96,height:34)) { [weak self] in self?.cancelAllTasks() }
         cancelButton.isHidden = true
-        root.addSubview(statusLabel); root.addSubview(progressBar); root.addSubview(cancelButton)
+        tasksButton = ActionButton("任务进度",frame:NSRect(x:0,y:0,width:90,height:34)) { [weak self] in self?.showCompressionProgressPanel(expanded:true) }
+        tasksButton.isHidden = true
+        compressionProgress.onClose = { [weak self] in
+            guard let self = self else { return }
+            self.compressionProgressDismissed = true
+            self.compressionProgress.hide()
+            self.refreshTaskUI()
+        }
+        root.addSubview(statusLabel); root.addSubview(progressBar); root.addSubview(tasksButton); root.addSubview(cancelButton)
         root.onLayout = { [weak self] in self?.layout() }
         buildMenu(); NSApp.servicesProvider = self; NSUpdateDynamicServices()
         NSApp.applicationIconImage = makeLogo(size:256)
@@ -163,8 +195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
 
     func presentWindow(activate: Bool = true) {
         backgroundFinderRequest = false
+        let wasVisible = window.isVisible
         window.makeKeyAndOrderFront(nil)
         if activate { NSApp.activate(ignoringOtherApps:true) }
+        if !wasVisible { window.makeFirstResponder(nil) }
     }
 
     func resizeSidebar(to value: CGFloat) {
@@ -187,14 +221,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         subtitle?.frame.size.width = contentWidth-80
         preferenceSaveLabel?.frame.origin.x = contentWidth-174
         preferenceTabs?.frame.size.width = contentWidth-60
-        statusLabel?.frame = NSRect(x:sidebarWidth+33,y:h-32,width:max(0,contentWidth-235),height:18)
-        progressBar?.frame = NSRect(x:sidebarWidth+33,y:h-11,width:contentWidth-163,height:4)
-        cancelButton?.frame.origin = NSPoint(x:w-112,y:h-39)
-        if startButton?.superview == root { startButton?.frame.origin = NSPoint(x:w-180,y:h-43) }
+        layoutFooter()
         for (id,button) in navigation {
             button.frame.size.width = sidebarWidth-28
             if id == "about" { button.frame.origin.y = h-76 }
         }
+    }
+    func layoutFooter() {
+        let w = root.bounds.width, h = root.bounds.height
+        let rightMargin: CGFloat = 30
+        let spacing: CGFloat = 10
+        let buttonY = h - 42
+        var rightX = w - rightMargin
+        if let start = startButton, start.superview == root, !start.isHidden {
+            let startWidth: CGFloat = 140
+            start.frame = NSRect(x:rightX-startWidth,y:buttonY,width:startWidth,height:34)
+            rightX = start.frame.minX - spacing
+        }
+        if let cancel = cancelButton, !cancel.isHidden {
+            let cancelWidth: CGFloat = 96
+            cancel.frame = NSRect(x:rightX-cancelWidth,y:buttonY,width:cancelWidth,height:34)
+            rightX = cancel.frame.minX - spacing
+        }
+        if let tasks = tasksButton, !tasks.isHidden {
+            let tasksWidth: CGFloat = 90
+            tasks.frame = NSRect(x:rightX-tasksWidth,y:buttonY,width:tasksWidth,height:34)
+            rightX = tasks.frame.minX - spacing
+        }
+        let leftX = sidebarWidth + 33
+        let trailing = rightX == w - rightMargin ? w - rightMargin : rightX - 6
+        let available = max(0, trailing - leftX)
+        statusLabel?.frame = NSRect(x:leftX,y:h-32,width:available,height:18)
+        progressBar?.frame = NSRect(x:leftX,y:h-11,width:available,height:4)
     }
 
     /// Keep the window chrome useful when more than one compression worker is
@@ -220,8 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         guard let task = activeTasks.removeValue(forKey:id) else { return }
         taskOrder.removeAll { $0 == id }
         if let destination = task.destination { activeDestinationPaths.remove(destination); activeDestinationPaths.remove(destination+".001") }
-        refreshTaskUI()
         drainPendingCompressions()
+        refreshTaskUI()
     }
     func cancelAllTasks() {
         pendingCompressions.removeAll()
@@ -240,12 +298,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
             perform(job.request,title:job.name,record:job.record,notify:job.notify,attempted:job.attempted,completion:job.completion)
         }
     }
+    func compressionTaskSnapshots() -> [CompressionTaskItem] {
+        let running = taskOrder.compactMap { id -> CompressionTaskItem? in
+            guard let task = activeTasks[id], task.action == "compress" else { return nil }
+            return CompressionTaskItem(id:id,name:task.name,percent:task.progress,message:task.message,queued:false)
+        }
+        let queued = pendingCompressions.map { job in
+            CompressionTaskItem(id:job.id,name:job.name,percent:0,message:"排队中",queued:true)
+        }
+        return running + queued
+    }
+    func showCompressionProgressPanel(expanded: Bool) {
+        let snapshots = compressionTaskSnapshots()
+        guard !snapshots.isEmpty else { return }
+        compressionProgressDismissed = false
+        compressionProgress.setExpanded(expanded)
+        compressionProgress.showOrUpdate(tasks:snapshots,present:true)
+        refreshTaskUI()
+    }
     func refreshTaskUI() {
         refreshStartButton()
         guard let id = latestTaskID, let task = activeTasks[id] else {
             progressBar?.isHidden = true
             cancelButton?.isHidden = true
-            compressionProgress.hide()
+            tasksButton?.isHidden = true
+            compressionProgressDismissed = false
+            compressionProgress.reset()
+            layoutFooter()
             return
         }
         footer.tint = PreferencePalette.mintWash
@@ -260,27 +339,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         progressBar?.doubleValue = task.progress
         cancelButton?.isHidden = false
         cancelButton?.title = count > 1 || queued > 0 ? "取消全部" : "取消任务"
-        let compressions = taskOrder.compactMap { key -> (UUID, ActiveTaskState)? in
-            guard let item = activeTasks[key], item.action == "compress" else { return nil }
-            return (key,item)
-        }
-        guard let latest = compressions.last else { compressionProgress.hide(); return }
-        let average = compressions.reduce(0) { $0 + $1.1.progress } / Double(compressions.count)
-        if compressionProgress.isVisible {
-            compressionProgress.update(name:latest.1.name,percent:average,message:latest.1.message,count:compressions.count)
+        let snapshots = compressionTaskSnapshots()
+        if snapshots.isEmpty {
+            compressionProgressDismissed = false
+            compressionProgress.reset()
+            tasksButton?.isHidden = true
         } else {
-            compressionProgress.show(name:latest.1.name,count:compressions.count,percent:average,message:latest.1.message)
+            tasksButton?.isHidden = !compressionProgressDismissed
+            compressionProgress.showOrUpdate(tasks:snapshots,present:!compressionProgressDismissed)
         }
+        layoutFooter()
     }
     func refreshStartButton() {
-        guard let button = startButton else { return }
-        if page == "compress" {
-            button.isHidden = inputs.isEmpty
-            button.isEnabled = !inputs.isEmpty && !hasActiveNonCompression
-        } else {
-            button.isHidden = runner.busy
-            button.isEnabled = !runner.busy && archive != nil
+        if let button = startButton {
+            if page == "compress" {
+                button.isHidden = inputs.isEmpty
+                button.isEnabled = !inputs.isEmpty && !hasActiveNonCompression
+            } else {
+                button.isHidden = runner.busy
+                button.isEnabled = !runner.busy && archive != nil
+            }
         }
+        layoutFooter()
     }
 
     @objc func accessibilityDisplayChanged() {
@@ -371,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         default: showAboutPage()
         }
         refreshStartButton()
+        window?.makeFirstResponder(nil)
     }
 
     func title(_ name: String, _ detail: String) { heading.stringValue = name; subtitle.stringValue = detail }
@@ -438,7 +519,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         solidCheck = ActionCheck("固实压缩（7Z）",on:false,frame:NSRect(x:390,y:278,width:230,height:22)); solidCheck!.isEnabled = format == "7z"; settings.addSubview(solidCheck!)
         ignoreCheck = ActionCheck("排除 .DS_Store 等系统隐藏文件",on:defaults.bool(forKey:"ignoreMetadata"),frame:NSRect(x:18,y:332,width:330,height:24)); settings.addSubview(ignoreCheck!)
         openCheck = ActionCheck("完成后打开所在目录",on:defaults.bool(forKey:"openAfterCompression"),frame:NSRect(x:390,y:332,width:240,height:24)); settings.addSubview(openCheck!)
-        startButton = action("开始压缩",x:root.bounds.width-180,y:root.bounds.height-43,w:150,primary:true,in:root) { [weak self] in self?.beginCompression() }
+        startButton = action("开始压缩",x:root.bounds.width-170,y:root.bounds.height-42,w:140,primary:true,in:root) { [weak self] in self?.beginCompression() }
         body.frame.size.height = max(scroll.contentSize.height,sy+433)
     }
 
@@ -556,7 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         trashCheck = ActionCheck("解压成功后，将原压缩包移到废纸篓",on:false,frame:NSRect(x:18,y:192,width:500,height:24)); options.addSubview(trashCheck!)
         let preview = action("浏览内容",x:30,y:522,w:118) { [weak self] in self?.navigate("archive"); self?.loadArchive() }; preview.isEnabled = archive != nil && !runner.busy
         let test = action("检查完整性",x:162,y:522,w:118) { [weak self] in self?.testArchive() }; test.isEnabled = archive != nil && !runner.busy
-        startButton = action("开始解压",x:root.bounds.width-180,y:root.bounds.height-43,w:150,primary:true,in:root) { [weak self] in self?.beginExtraction() }
+        startButton = action("开始解压",x:root.bounds.width-170,y:root.bounds.height-42,w:140,primary:true,in:root) { [weak self] in self?.beginExtraction() }
         body.addSubview(label("默认创建独立文件夹，已有文件不会被覆盖。",NSRect(x:31,y:581,width:width-62,height:20),size:12,color:muted))
     }
     func chooseExtractionDestination() {
@@ -604,7 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         menu.addItem(withTitle:"解压压缩包…",action:#selector(extractMenu),keyEquivalent:"").target = self; archiveTable?.menu = menu
         let preview = action("快速预览",x:30,y:540,w:116) { [weak self] in self?.previewSelected() }; preview.isEnabled = archive != nil && !runner.busy
         let refresh = action("重新读取",x:160,y:540,w:116) { [weak self] in self?.loadArchive() }; refresh.isEnabled = archive != nil && !runner.busy
-        startButton = action("解压到…",x:root.bounds.width-180,y:root.bounds.height-43,w:150,primary:true,in:root) { [weak self] in self?.navigate("extract") }
+        startButton = action("解压到…",x:root.bounds.width-170,y:root.bounds.height-42,w:140,primary:true,in:root) { [weak self] in self?.navigate("extract") }
         if archive == nil { body.addSubview(label("点击「打开」或将压缩包拖入窗口。",NSRect(x:32,y:595,width:width-64,height:20),size:12,color:muted)) }
     }
     @objc func extractMenu() { navigate("extract") }
@@ -720,10 +801,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         }) { [weak self] result in
             guard let self = self else { return }
             self.removeTask(id:id)
-            if self.activeTasks.isEmpty {
+            if self.activeTasks.isEmpty && self.pendingCompressions.isEmpty {
                 self.footer.tint = PreferencePalette.sidebar
                 self.statusLabel.textColor = muted
-                self.progressBar.isHidden = true; self.cancelButton.isHidden = true
+                self.progressBar.isHidden = true; self.cancelButton.isHidden = true; self.tasksButton.isHidden = true
+                self.layoutFooter()
             } else {
                 self.refreshTaskUI()
             }
@@ -945,7 +1027,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         }
         inputs = urls; destination = nil; page = "compress"; format = command.contains("7z") ? "7z" : "zip"
         mode = command.contains("pack") ? 0 : 1; render()
-        if command == "custom" || command.contains("encrypt") { window.makeFirstResponder(passwordField); return nil }
+        if command == "custom" || command.contains("encrypt") { window.makeFirstResponder(nil); return nil }
         if command.contains("separate") { runSeparate(urls,format:format,level:mode == 0 ? 0 : 1); return nil }
         beginCompression()
         return nil

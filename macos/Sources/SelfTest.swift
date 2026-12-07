@@ -76,6 +76,7 @@ extension AppDelegate {
         try! "second".write(to:source.appendingPathComponent("other.txt"),atomically:true,encoding:.utf8)
         application(NSApp,open:[FinderRequest(command:"custom",urls:[source]).url])
         requireSelfTest(page == "compress" && inputs.map(\.path) == [source.path] && !runner.busy)
+        requireSelfTest((window.firstResponder as? NSTextView)?.delegate !== passwordField && window.firstResponder !== passwordField)
         let finderEvent = NSAppleEventDescriptor(eventClass:AEEventClass(kInternetEventClass),eventID:AEEventID(kAEGetURL),
             targetDescriptor:nil,returnID:AEReturnID(kAutoGenerateReturnID),transactionID:AETransactionID(kAnyTransactionID))
         finderEvent.setParam(NSAppleEventDescriptor(string:FinderRequest(command:"encrypt-zip",urls:[source]).url.absoluteString),
@@ -85,6 +86,50 @@ extension AppDelegate {
         application(NSApp,open:[FinderRequest(command:"encrypt-7z",urls:[source]).url])
         requireSelfTest(format == "7z" && formatControl!.selectedSegment == 1 && !runner.busy)
         requireSelfTest(passwordField!.stringValue.isEmpty)
+        requireSelfTest((window.firstResponder as? NSTextView)?.delegate !== passwordField && window.firstResponder !== passwordField)
+        // Clicking inside password field focuses it; clicking outside resigns focus.
+        let previewWindow = window as! PreviewWindow
+        requireSelfTest(window.makeFirstResponder(passwordField))
+        let isPasswordFocused: () -> Bool = {
+            if self.window.firstResponder === self.passwordField { return true }
+            if let editor = self.window.firstResponder as? NSTextView, editor.delegate === self.passwordField { return true }
+            return false
+        }
+        requireSelfTest(isPasswordFocused())
+        let insidePassword = passwordField!.convert(NSPoint(x:passwordField!.bounds.midX,y:passwordField!.bounds.midY),to:nil)
+        previewWindow.resignTextFieldIfClickedOutside(NSEvent.mouseEvent(with:.leftMouseDown,location:insidePassword,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:10,clickCount:1,pressure:1)!)
+        requireSelfTest(isPasswordFocused())
+        let outsidePassword = NSPoint(x:20,y:20)
+        previewWindow.resignTextFieldIfClickedOutside(NSEvent.mouseEvent(with:.leftMouseDown,location:outsidePassword,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:11,clickCount:1,pressure:1)!)
+        requireSelfTest(!isPasswordFocused())
+        // Verify footer button non-overlap & CompressionProgressPanel expand/close interactions.
+        let mockID1 = UUID(), mockID2 = UUID()
+        registerTask(id:mockID1,request:["action":"compress","destination":temp.appendingPathComponent("a.zip").path],name:"a.zip")
+        registerTask(id:mockID2,request:["action":"compress","destination":temp.appendingPathComponent("b.zip").path],name:"b.zip")
+        pendingCompressions.append(PendingCompression(request:["action":"compress","destination":temp.appendingPathComponent("c.zip").path],name:"c.zip",record:false,notify:false,attempted:[]) { _ in })
+        updateTask(id:mockID1,percent:45,message:"正在压缩…")
+        updateTask(id:mockID2,percent:15,message:"正在压缩…")
+        requireSelfTest(!startButton!.isHidden && !cancelButton.isHidden && tasksButton.isHidden)
+        requireSelfTest(!startButton!.frame.intersects(cancelButton.frame))
+        requireSelfTest(!progressBar.frame.intersects(cancelButton.frame) && !statusLabel.frame.intersects(cancelButton.frame))
+        requireSelfTest(compressionProgress.isVisible && !compressionProgress.isExpanded && compressionProgress.tasks.count == 3)
+        let collapsedHeight = compressionProgress.frame.height
+        compressionProgress.expandButton.performClick(nil)
+        requireSelfTest(compressionProgress.isExpanded && compressionProgress.frame.height > collapsedHeight && compressionProgress.expandButton.title == "收起")
+        updateTask(id:mockID1,percent:72,message:"正在压缩…")
+        requireSelfTest(compressionProgress.isExpanded && compressionProgress.tasks.first?.percent == 72)
+        compressionProgress.expandButton.performClick(nil)
+        requireSelfTest(!compressionProgress.isExpanded && compressionProgress.frame.height == collapsedHeight && compressionProgress.expandButton.title == "展开")
+        compressionProgress.closeButton.performClick(nil)
+        requireSelfTest(!compressionProgress.isVisible && compressionProgressDismissed && !tasksButton.isHidden && activeTasks.count == 2)
+        requireSelfTest(!startButton!.frame.intersects(cancelButton.frame) && !cancelButton.frame.intersects(tasksButton.frame) && !statusLabel.frame.intersects(tasksButton.frame))
+        updateTask(id:mockID2,percent:30,message:"正在压缩…")
+        requireSelfTest(!compressionProgress.isVisible)
+        tasksButton.performClick(nil)
+        requireSelfTest(compressionProgress.isVisible && compressionProgress.isExpanded && !compressionProgressDismissed && tasksButton.isHidden)
+        pendingCompressions.removeAll(); activeTasks.removeAll(); taskOrder.removeAll(); activeDestinationPaths.removeAll()
+        refreshTaskUI()
+        requireSelfTest(!compressionProgress.isVisible && !compressionProgress.isExpanded && !compressionProgressDismissed && cancelButton.isHidden && tasksButton.isHidden)
         requireSelfTest(handleArchiveCommand("unknown",urls:[source]) != nil)
         requireSelfTest(handleArchiveCommand("zip",urls:[]) != nil && !runner.busy)
         // Run setup explicitly; automation must never consume real first-run state.

@@ -29,6 +29,7 @@ struct Request {
     destination: PathBuf,
     format: String,
     zip_method: String,
+    zip_encryption: String,
     level: u8,
     threads: usize,
     dictionary_mb: usize,
@@ -105,6 +106,7 @@ fn run(
         let _ = stderr.take(64 * 1024).read_to_end(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     });
+    let progress_stream = args.iter().any(|arg| arg == "-bsp1");
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut pending = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -119,7 +121,10 @@ fn run(
             }
         };
         for &byte in &chunk[..count] {
-            if byte == b'\n' || byte == b'\r' {
+            // `7zz -bsp1` overwrites progress lines with backspaces (`0x08`)
+            // rather than `\r`/`\n`; flush on backspace so progress updates do
+            // not accumulate into a single oversized line.
+            if byte == b'\n' || byte == b'\r' || (progress_stream && byte == 8) {
                 if !pending.is_empty() {
                     if let Err(e) = on_line(&String::from_utf8_lossy(&pending)) {
                         failure = Some(e);
@@ -420,6 +425,11 @@ fn compress(r: &Request) -> Result<PathBuf> {
     {
         return Err("ZIP 算法必须是 Deflate 或 Zstandard；Zstandard 仅适用于 ZIP".into());
     }
+    if !matches!(r.zip_encryption.as_str(), "" | "zipcrypto" | "aes256")
+        || (r.format != "zip" && !r.zip_encryption.is_empty())
+    {
+        return Err("ZIP 加密方式必须是兼容加密（ZipCrypto）或 AES-256".into());
+    }
     if r.header_encryption && r.format != "7z" {
         return Err("只有 7Z 支持文件名加密".into());
     }
@@ -496,7 +506,11 @@ fn compress(r: &Request) -> Result<PathBuf> {
     if !r.password.is_empty() {
         args.push("-p".into());
         if r.format == "zip" {
-            args.push("-mem=AES256".into());
+            args.push(if r.zip_encryption == "aes256" {
+                "-mem=AES256".into()
+            } else {
+                "-mem=ZipCrypto".into()
+            });
         }
     }
     let (renames, skipped) = if r.format == "7z" {

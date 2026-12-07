@@ -104,7 +104,62 @@ class ArchiveTests(unittest.TestCase):
 
     def test_zip_round_trip(self): self.round_trip()
     def test_7z_round_trip(self): self.round_trip("7z")
-    def test_zip_ascii_password(self): self.round_trip(password="test-password!123")
+    def test_zip_ascii_password(self):
+        archive = self.round_trip(password="test-password!123")
+        with zipfile.ZipFile(archive) as z:
+            self.assertEqual(
+                z.read(self.source.name + "/中文 空格.txt", pwd=b"test-password!123"),
+                (self.source / "中文 空格.txt").read_bytes(),
+            )
+        unzip = subprocess.run(
+            ["/usr/bin/unzip", "-P", "test-password!123", "-t", str(archive)],
+            capture_output=True,
+        )
+        self.assertEqual(unzip.returncode, 0, unzip.stdout + unzip.stderr)
+        wrong = request(
+            dict(
+                action="extract",
+                paths=[str(archive)],
+                destination=str(self.root / "wrong-pw"),
+                password="wrong",
+            ),
+            success=False,
+        )
+        self.assertEqual(wrong[-1]["kind"], "password")
+
+    def test_zip_aes256_encryption_option(self):
+        archive = self.round_trip(password="中文密码🔐123", zip_encryption="aes256")
+        info = subprocess.run(
+            [str(ENGINE), "l", "-slt", str(archive), self.source.name + "/中文 空格.txt"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("AES-256", info.stdout)
+        for fmt, enc in [("zip", "unknown"), ("7z", "zipcrypto")]:
+            request(
+                dict(
+                    action="compress",
+                    paths=[str(self.source)],
+                    destination=str(self.root / ("invalid-enc." + fmt)),
+                    format=fmt,
+                    zip_encryption=enc,
+                ),
+                success=False,
+            )
+
+    def test_7zz_backspace_progress_stream_many_files(self):
+        # 7zz -bsp1 separates progress updates with backspaces (0x08) instead of
+        # newlines. Many entries must not trigger the 64 KiB line-length guard.
+        many = self.root / "many-files"
+        many.mkdir()
+        for i in range(2500):
+            (many / f"entry_{i:04d}_{'x' * 40}.txt").write_bytes(b"payload")
+        archive = self.root / "many.zip"
+        request(dict(action="compress", paths=[str(many)], destination=str(archive), format="zip", level=1))
+        request(dict(action="test", paths=[str(archive)], threads=2))
+        out = self.root / "many-out"
+        request(dict(action="extract", paths=[str(archive)], destination=str(out), threads=2))
+        self.assertTrue((out / "many-files" / f"entry_2499_{'x' * 40}.txt").is_file())
     def test_zip_unicode_password(self): self.round_trip(password="中文密码🔐123")
     def test_zip_unicode_password_preserves_links(self):
         link = self.source/"unicode-password-link"

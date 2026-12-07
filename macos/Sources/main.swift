@@ -38,11 +38,48 @@ withExtendedLifetime(delegate) {
         delegate.footer.tint = PreferencePalette.mintWash
         delegate.progressBar.isHidden = false; delegate.progressBar.doubleValue = 42
         delegate.statusLabel.stringValue = "正在解压…  42%"; delegate.statusLabel.textColor = PreferencePalette.green
-        delegate.startButton?.isHidden = true; delegate.cancelButton.isHidden = false
+        delegate.startButton?.isHidden = true; delegate.cancelButton.isHidden = false; delegate.tasksButton.isHidden = true
+        delegate.layoutFooter()
         delegate.root.layoutSubtreeIfNeeded()
         let progressImage = delegate.root.bitmapImageRepForCachingDisplay(in:delegate.root.bounds)!
         delegate.root.cacheDisplay(in:delegate.root.bounds,to:progressImage)
         try! progressImage.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent("extract-progress.png"))
+
+        delegate.inputs = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/code")]
+        delegate.navigate("compress")
+        delegate.footer.tint = PreferencePalette.mintWash
+        delegate.progressBar.isHidden = false; delegate.progressBar.doubleValue = 38
+        delegate.statusLabel.stringValue = "正在压缩… · code (2).zip（2 个进行中，1 个排队）"; delegate.statusLabel.textColor = PreferencePalette.green
+        delegate.startButton?.isHidden = false; delegate.cancelButton.isHidden = false; delegate.cancelButton.title = "取消全部"; delegate.tasksButton.isHidden = false
+        delegate.layoutFooter()
+        delegate.root.layoutSubtreeIfNeeded()
+        let compressProgressImage = delegate.root.bitmapImageRepForCachingDisplay(in:delegate.root.bounds)!
+        delegate.root.cacheDisplay(in:delegate.root.bounds,to:compressProgressImage)
+        try! compressProgressImage.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent("compress-progress.png"))
+
+        let sampleTasks = [
+            CompressionTaskItem(id:UUID(),name:"code (2).zip",percent:64,message:"正在压缩…",queued:false),
+            CompressionTaskItem(id:UUID(),name:"assets-backup.7z",percent:28,message:"正在压缩…",queued:false),
+            CompressionTaskItem(id:UUID(),name:"design-files.zip",percent:0,message:"排队中",queued:true),
+        ]
+        delegate.compressionProgress.appearance = delegate.window.appearance
+        delegate.compressionProgress.setExpanded(false)
+        delegate.compressionProgress.showOrUpdate(tasks:sampleTasks,present:false)
+        if let panelView = delegate.compressionProgress.contentView {
+            panelView.layoutSubtreeIfNeeded()
+            let collapsedImg = panelView.bitmapImageRepForCachingDisplay(in:panelView.bounds)!
+            panelView.cacheDisplay(in:panelView.bounds,to:collapsedImg)
+            try! collapsedImg.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent("compression-panel-collapsed.png"))
+        }
+        delegate.compressionProgress.setExpanded(true)
+        delegate.compressionProgress.showOrUpdate(tasks:sampleTasks,present:false)
+        if let panelView = delegate.compressionProgress.contentView {
+            panelView.layoutSubtreeIfNeeded()
+            let expandedImg = panelView.bitmapImageRepForCachingDisplay(in:panelView.bounds)!
+            panelView.cacheDisplay(in:panelView.bounds,to:expandedImg)
+            try! expandedImg.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent("compression-panel-expanded.png"))
+        }
+        delegate.compressionProgress.reset()
         let setup = delegate.makeSetupContent()
         setup.appearance = delegate.window.appearance
         let bitmap = setup.bitmapImageRepForCachingDisplay(in:setup.bounds)!

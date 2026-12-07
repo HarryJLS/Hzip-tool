@@ -1,9 +1,13 @@
-//! Streaming ZIP with compatible Deflate or optional Zstandard and UTF-8
-//! AES passwords. Bounded payload/output buffers; no whole-file allocations.
+//! Streaming ZIP with compatible Deflate or optional Zstandard and
+//! compatible ZipCrypto (or optional AES-256) passwords. Bounded
+//! payload/output buffers; no whole-file allocations.
 use super::*;
 use std::io::BufWriter;
 use std::os::unix::fs::PermissionsExt;
-use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{
+    AesMode, CompressionMethod, ZipArchive, ZipWriter, unstable::write::FileOptionsExt,
+    write::SimpleFileOptions,
+};
 
 pub struct Item {
     path: PathBuf,
@@ -296,8 +300,12 @@ pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) ->
         });
     let options = if r.password.is_empty() {
         options
-    } else {
+    } else if r.zip_encryption == "aes256" {
         options.with_aes_encryption(AesMode::Aes256, &r.password)
+    } else {
+        options
+            .with_deprecated_encryption(r.password.as_bytes())
+            .map_err(zip_error)?
     };
     let total: u64 = items
         .iter()

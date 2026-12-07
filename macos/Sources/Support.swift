@@ -258,72 +258,328 @@ final class TaskProgressView: FlippedView {
     }
 }
 
+struct CompressionTaskItem {
+    let id: UUID
+    let name: String
+    let percent: Double
+    let message: String
+    let queued: Bool
+}
+
+final class PanelControlButton: NSButton {
+    var handler: (() -> Void)?
+    var symbolName: String { didSet { needsDisplay = true } }
+    private let iconOnly: Bool
+    private var hovering = false
+
+    init(title: String = "", symbolName: String, iconOnly: Bool, frame: NSRect, action: @escaping () -> Void) {
+        self.symbolName = symbolName
+        self.iconOnly = iconOnly
+        super.init(frame:frame)
+        self.title = title
+        self.handler = action
+        isBordered = false
+        target = self
+        self.action = #selector(trigger)
+        font = .systemFont(ofSize:11,weight:.medium)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func trigger() { handler?() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds,cursor:.pointingHand) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pressed = cell?.isHighlighted == true
+        if iconOnly {
+            if hovering || pressed {
+                PreferencePalette.border.withAlphaComponent(pressed ? 0.9 : 0.65).setFill()
+                NSBezierPath(ovalIn:bounds.insetBy(dx:1,dy:1)).fill()
+            }
+            let tint = (hovering || pressed) ? PreferencePalette.text : PreferencePalette.secondary
+            if let icon = NSImage(systemSymbolName:symbolName,accessibilityDescription:title)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize:10,weight:.semibold)) {
+                let tinted = NSImage(size:icon.size,flipped:false) { rect in
+                    icon.draw(in:rect); tint.setFill(); rect.fill(using:.sourceIn); return true
+                }
+                let size = icon.size
+                tinted.draw(in:NSRect(x:(bounds.width-size.width)/2,y:(bounds.height-size.height)/2,width:size.width,height:size.height))
+            }
+            return
+        }
+
+        let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:6,yRadius:6)
+        PreferencePalette.blueWash.withAlphaComponent(pressed ? 0.95 : (hovering ? 0.85 : 0.6)).setFill()
+        shape.fill()
+        PreferencePalette.border.withAlphaComponent(0.9).setStroke()
+        shape.lineWidth = 0.7; shape.stroke()
+
+        let tint = PreferencePalette.blue
+        let text = NSAttributedString(string:title,attributes:[
+            .font:font ?? NSFont.systemFont(ofSize:11,weight:.medium),
+            .foregroundColor:tint,
+        ])
+        let textSize = text.size()
+        let icon = NSImage(systemSymbolName:symbolName,accessibilityDescription:nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize:9,weight:.semibold))
+        let iconSize = icon?.size ?? .zero
+        let gap: CGFloat = icon == nil ? 0 : 4
+        let totalWidth = textSize.width + gap + iconSize.width
+        let startX = (bounds.width - totalWidth) / 2
+        text.draw(at:NSPoint(x:startX,y:(bounds.height-textSize.height)/2))
+        if let icon {
+            let tinted = NSImage(size:iconSize,flipped:false) { rect in
+                icon.draw(in:rect); tint.setFill(); rect.fill(using:.sourceIn); return true
+            }
+            tinted.draw(in:NSRect(x:startX+textSize.width+gap,y:(bounds.height-iconSize.height)/2,width:iconSize.width,height:iconSize.height))
+        }
+    }
+}
+
+private final class CompressionTaskRowView: FlippedView {
+    private let nameLabel: NSTextField
+    private let percentLabel: NSTextField
+    private let statusLabel: NSTextField
+    private let progress = TaskProgressView(frame:NSRect(x:10,y:41,width:324,height:5))
+
+    override init(frame: NSRect) {
+        nameLabel = label("",NSRect(x:10,y:6,width:248,height:17),size:12,weight:.medium)
+        percentLabel = label("",NSRect(x:262,y:6,width:72,height:17),size:11,weight:.semibold,color:PreferencePalette.green)
+        statusLabel = label("",NSRect(x:10,y:24,width:324,height:14),size:10,color:PreferencePalette.secondary)
+        super.init(frame:frame)
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        percentLabel.alignment = .right
+        statusLabel.lineBreakMode = .byTruncatingTail
+        progress.maxValue = 100
+        addSubview(nameLabel)
+        addSubview(percentLabel)
+        addSubview(statusLabel)
+        addSubview(progress)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ item: CompressionTaskItem) {
+        let value = max(0,min(100,item.percent))
+        nameLabel.stringValue = item.name
+        nameLabel.textColor = item.queued ? PreferencePalette.secondary : PreferencePalette.text
+        percentLabel.stringValue = item.queued ? "排队中" : "\(Int(value.rounded()))%"
+        percentLabel.textColor = item.queued ? PreferencePalette.secondary : PreferencePalette.green
+        statusLabel.stringValue = item.queued ? "等待前序任务完成" : (item.message.isEmpty ? "正在压缩…" : item.message)
+        progress.doubleValue = item.queued ? 0 : value
+    }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
+        let shape = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:9,yRadius:9)
+        PreferencePalette.surface.withAlphaComponent(dark ? 0.36 : 0.48).setFill()
+        shape.fill()
+        PreferencePalette.border.withAlphaComponent(0.45).setStroke()
+        shape.lineWidth = 0.7; shape.stroke()
+    }
+}
+
 final class CompressionProgressPanel: NSPanel {
+    private let panelWidth: CGFloat = 380
+    private let collapsedHeight: CGFloat = 94
+    private let listTop: CGFloat = 100
+    private let rowHeight: CGFloat = 52
+    private let rowGap: CGFloat = 5
+    private let maxListHeight: CGFloat = 233
+    private let bottomPadding: CGFloat = 12
+
     private let card = GlassView(material:.hudWindow,blending:.behindWindow,rounded:true)
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
     private let percentLabel: NSTextField
-    private let progress = TaskProgressView(frame:NSRect(x:20,y:66,width:320,height:8))
-    private var currentName = ""
+    private let progress = TaskProgressView(frame:NSRect(x:18,y:69,width:344,height:8))
+    private let divider = NSBox(frame:NSRect(x:18,y:92,width:344,height:1))
+    private let taskScrollView = NSScrollView(frame:NSRect(x:12,y:100,width:356,height:0))
+    private let taskListContent = FlippedView(frame:NSRect(x:0,y:0,width:356,height:0))
+    private var rowViews: [CompressionTaskRowView] = []
+    private var renderedTaskIDs: [UUID] = []
+
+    let expandButton: PanelControlButton
+    let closeButton: PanelControlButton
+    var onClose: (() -> Void)?
+    private(set) var isExpanded = false
+    private(set) var tasks: [CompressionTaskItem] = []
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     init() {
-        titleLabel = label("正在压缩",NSRect(x:20,y:15,width:220,height:22),size:15,weight:.semibold)
-        detailLabel = label("",NSRect(x:20,y:39,width:320,height:18),size:11,color:PreferencePalette.secondary)
-        percentLabel = label("0%",NSRect(x:270,y:15,width:70,height:22),size:13,weight:.medium,color:PreferencePalette.green)
-        super.init(contentRect:NSRect(x:0,y:0,width:360,height:94),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        titleLabel = label("正在压缩",NSRect(x:18,y:14,width:200,height:21),size:14,weight:.semibold)
+        percentLabel = label("0%",NSRect(x:222,y:14,width:50,height:21),size:13,weight:.medium,color:PreferencePalette.green)
+        detailLabel = label("",NSRect(x:18,y:41,width:344,height:18),size:11,color:PreferencePalette.secondary)
+        expandButton = PanelControlButton(title:"展开",symbolName:"chevron.down",iconOnly:false,frame:NSRect(x:278,y:13,width:60,height:22)) {}
+        closeButton = PanelControlButton(title:"关闭",symbolName:"xmark",iconOnly:true,frame:NSRect(x:346,y:13,width:22,height:22)) {}
+        super.init(contentRect:NSRect(x:0,y:0,width:380,height:94),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         level = .floating
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
         hidesOnDeactivate = false
-        ignoresMouseEvents = true
+        ignoresMouseEvents = false
         collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
         card.frame = NSRect(origin:.zero,size:contentRect(forFrameRect:frame).size)
         card.autoresizingMask = [.width,.height]
         detailLabel.lineBreakMode = .byTruncatingMiddle
         percentLabel.alignment = .right
         progress.maxValue = 100
+
+        expandButton.toolTip = "展开查看每个任务进度"
+        expandButton.setAccessibilityLabel("展开任务列表")
+        expandButton.handler = { [weak self] in self?.toggleExpanded() }
+
+        closeButton.toolTip = "关闭浮窗（任务仍在后台运行）"
+        closeButton.setAccessibilityLabel("关闭压缩任务浮窗")
+        closeButton.handler = { [weak self] in self?.onClose?() }
+
+        divider.boxType = .custom; divider.borderWidth = 0
+        divider.fillColor = PreferencePalette.border.withAlphaComponent(0.75)
+        divider.isHidden = true
+
+        taskScrollView.drawsBackground = false
+        taskScrollView.borderType = .noBorder
+        taskScrollView.hasVerticalScroller = true
+        taskScrollView.scrollerStyle = .overlay
+        taskScrollView.documentView = taskListContent
+        taskScrollView.isHidden = true
+
         card.addSubview(titleLabel)
         card.addSubview(percentLabel)
+        card.addSubview(expandButton)
+        card.addSubview(closeButton)
         card.addSubview(detailLabel)
         card.addSubview(progress)
+        card.addSubview(divider)
+        card.addSubview(taskScrollView)
         contentView = card
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(name: String, count: Int = 1, percent: Double = 0, message: String = "") {
-        currentName = name
-        titleLabel.stringValue = count > 1 ? "正在压缩 · \(count) 个任务" : "正在压缩"
-        let value = max(0,min(100,percent))
-        progress.doubleValue = value
-        percentLabel.stringValue = "\(Int(value.rounded()))%"
-        detailLabel.stringValue = message.isEmpty ? name : "\(message) · \(name)"
-        positionOnActiveScreen()
-        orderFrontRegardless()
+    func showOrUpdate(tasks: [CompressionTaskItem], present: Bool = true) {
+        self.tasks = tasks
+        let activeTasks = tasks.filter { !$0.queued }
+        let queuedCount = tasks.count - activeTasks.count
+        if queuedCount > 0 {
+            titleLabel.stringValue = "正在压缩 · \(activeTasks.count) 进行 \(queuedCount) 排队"
+        } else if activeTasks.count > 1 {
+            titleLabel.stringValue = "正在压缩 · \(activeTasks.count) 个任务"
+        } else {
+            titleLabel.stringValue = "正在压缩"
+        }
+
+        let average = tasks.isEmpty ? 0 : tasks.reduce(0.0) { $0 + ($1.queued ? 0 : max(0,min(100,$1.percent))) } / Double(tasks.count)
+        progress.doubleValue = average
+        percentLabel.stringValue = "\(Int(average.rounded()))%"
+        if let latest = activeTasks.last ?? tasks.first {
+            detailLabel.stringValue = latest.message.isEmpty ? latest.name : "\(latest.message) · \(latest.name)"
+        } else {
+            detailLabel.stringValue = ""
+        }
+
+        syncTaskRows()
+        if present {
+            let wasVisible = isVisible
+            updatePanelFrame(reposition: !wasVisible)
+            if !wasVisible { orderFrontRegardless() }
+        }
     }
 
-    func update(name: String? = nil, percent: Double, message: String, count: Int = 1) {
-        if let name { currentName = name }
-        let value = max(0,min(100,percent))
-        titleLabel.stringValue = count > 1 ? "正在压缩 · \(count) 个任务" : "正在压缩"
-        progress.doubleValue = value
-        percentLabel.stringValue = "\(Int(value.rounded()))%"
-        detailLabel.stringValue = message.isEmpty ? currentName : "\(message) · \(currentName)"
+    func setExpanded(_ expanded: Bool) {
+        isExpanded = expanded
+        expandButton.title = expanded ? "收起" : "展开"
+        expandButton.symbolName = expanded ? "chevron.up" : "chevron.down"
+        expandButton.toolTip = expanded ? "收起任务列表" : "展开查看每个任务进度"
+        expandButton.setAccessibilityLabel(expanded ? "收起任务列表" : "展开任务列表")
+        divider.isHidden = !expanded
+        taskScrollView.isHidden = !expanded
+        updatePanelFrame(reposition: !isVisible)
+    }
+
+    func toggleExpanded() {
+        setExpanded(!isExpanded)
     }
 
     func hide() {
         orderOut(nil)
     }
 
-    private func positionOnActiveScreen() {
+    func reset() {
+        isExpanded = false
+        expandButton.title = "展开"
+        expandButton.symbolName = "chevron.down"
+        expandButton.toolTip = "展开查看每个任务进度"
+        expandButton.setAccessibilityLabel("展开任务列表")
+        divider.isHidden = true
+        taskScrollView.isHidden = true
+        tasks = []
+        renderedTaskIDs = []
+        rowViews.forEach { $0.removeFromSuperview() }
+        rowViews = []
+        taskListContent.frame = NSRect(x:0,y:0,width:356,height:0)
+        taskScrollView.frame = NSRect(x:12,y:listTop,width:356,height:0)
+        orderOut(nil)
+    }
+
+    private func syncTaskRows() {
+        let ids = tasks.map(\.id)
+        if ids == renderedTaskIDs && rowViews.count == tasks.count {
+            for (row, item) in zip(rowViews, tasks) { row.apply(item) }
+            return
+        }
+        renderedTaskIDs = ids
+        rowViews.forEach { $0.removeFromSuperview() }
+        rowViews = []
+        let rowWidth: CGFloat = 344
+        for (index, item) in tasks.enumerated() {
+            let y = CGFloat(index) * (rowHeight + rowGap)
+            let row = CompressionTaskRowView(frame:NSRect(x:6,y:y,width:rowWidth,height:rowHeight))
+            row.apply(item)
+            taskListContent.addSubview(row)
+            rowViews.append(row)
+        }
+        let contentHeight = tasks.isEmpty ? 0 : CGFloat(tasks.count) * rowHeight + CGFloat(max(0,tasks.count - 1)) * rowGap
+        taskListContent.frame = NSRect(x:0,y:0,width:356,height:contentHeight)
+    }
+
+    private func targetHeight() -> (panelHeight: CGFloat, listHeight: CGFloat) {
+        guard isExpanded else { return (collapsedHeight, 0) }
+        let contentHeight = tasks.isEmpty ? rowHeight : CGFloat(tasks.count) * rowHeight + CGFloat(max(0,tasks.count - 1)) * rowGap
+        let listHeight = min(contentHeight, maxListHeight)
+        return (listTop + listHeight + bottomPadding, listHeight)
+    }
+
+    private func updatePanelFrame(reposition: Bool) {
+        let (height, listHeight) = targetHeight()
+        let scrollFrame = NSRect(x:12,y:listTop,width:356,height:listHeight)
+        if taskScrollView.frame != scrollFrame { taskScrollView.frame = scrollFrame }
+        let screen = activeScreen()
+        var origin = frame.origin
+        if reposition, let visible = screen?.visibleFrame {
+            origin = NSPoint(x:visible.maxX - panelWidth - 24,y:visible.minY + 24)
+        }
+        if let visible = screen?.visibleFrame {
+            let maxY = max(visible.minY + 24, visible.maxY - 24 - height)
+            origin.y = min(max(origin.y, visible.minY + 24), maxY)
+        }
+        let target = NSRect(origin:origin,size:NSSize(width:panelWidth,height:height))
+        if frame != target { setFrame(target,display:true) }
+    }
+
+    private func activeScreen() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse,$0.frame,false) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return }
-        setFrameOrigin(NSPoint(x:visible.maxX-frame.width-24,y:visible.minY+24))
+        return NSScreen.screens.first { NSMouseInRect(mouse,$0.frame,false) } ?? NSScreen.main ?? NSScreen.screens.first
     }
 }
 
