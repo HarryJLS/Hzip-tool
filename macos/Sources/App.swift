@@ -823,7 +823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
                 }; return
             }
             if record && !self.isSelfTesting {
-                let message = result.error ?? (result.warnings.isEmpty ? "完成" : "完成，跳过 \(result.warnings.count) 项不支持的内容")
+                let message = result.error.map(self.historySummary) ?? (result.warningCount == 0 ? "完成" : "完成，跳过 \(result.warningCount) 项已移除或不支持的内容")
                 self.history.insert(TaskRecord(title:name,action:action,output:result.output?.path ?? "",date:Date(),seconds:result.seconds,success:result.error == nil,message:message),at:0)
             }
             if let error = result.error {
@@ -841,7 +841,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
                 }
             } else {
                 if self.activeTasks.isEmpty {
-                    let warning = result.warnings.isEmpty ? "" : "（跳过 \(result.warnings.count) 项不支持的内容）"
+                    let warning = result.warningCount == 0 ? "" : "（跳过 \(result.warningCount) 项已移除或不支持的内容）"
                     self.statusLabel.stringValue = "完成 · \(String(format:"%.2f",result.seconds)) 秒 · \(name)\(warning)"
                 }
                 if let password = request["password"] as? String, !password.isEmpty {
@@ -869,9 +869,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
         a.window.initialFirstResponder = p
         a.beginSheetModal(for:window) { response in completion(response == .alertFirstButtonReturn ? p.stringValue : nil) }
     }
+    func historySummary(_ message: String) -> String {
+        let lines = message.components(separatedBy:.newlines)
+            .map { $0.trimmingCharacters(in:.whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = lines.first else { return "任务未完成" }
+        let clipped = first.count > 160 ? String(first.prefix(160)) + "…" : first
+        return lines.count > 1 ? "\(clipped)（共 \(lines.count) 条）" : clipped
+    }
+    func makeAlert(_ title: String, _ message: String) -> NSAlert {
+        let a = NSAlert()
+        a.messageText = title
+        a.addButton(withTitle:"好")
+        let trimmed = message.trimmingCharacters(in:.whitespacesAndNewlines)
+        let lines = trimmed.components(separatedBy:.newlines)
+        if lines.count <= 4 && trimmed.count <= 240 {
+            a.informativeText = trimmed
+            return a
+        }
+        // Long multi-line errors in NSAlert.informativeText push the sheet and its
+        // buttons far off-screen and can freeze AppKit layout. Keep the sheet
+        // compact with a fixed-height scrollable text box.
+        let firstLine = lines.first { !$0.trimmingCharacters(in:.whitespaces).isEmpty } ?? title
+        let summaryLine = firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine
+        a.informativeText = lines.count > 1
+            ? "\(summaryLine)\n共 \(lines.count) 行详细信息，可滚动或复制查看。"
+            : summaryLine
+        let displayLimit = 16_384
+        let bodyText = trimmed.count > displayLimit
+            ? String(trimmed.prefix(displayLimit)) + "\n\n…（内容过长，仅显示前 \(displayLimit) 个字符）"
+            : trimmed
+        let scrollView = NSScrollView(frame:NSRect(x:0,y:0,width:440,height:180))
+        scrollView.hasVerticalScroller = true
+        scrollView.borderType = .bezelBorder
+        scrollView.autohidesScrollers = false
+        let textView = NSTextView(frame:NSRect(x:0,y:0,width:424,height:180))
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = true
+        textView.backgroundColor = .textBackgroundColor
+        textView.textColor = .labelColor
+        textView.font = .monospacedSystemFont(ofSize:11,weight:.regular)
+        textView.textContainerInset = NSSize(width:6,height:6)
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = bodyText
+        scrollView.documentView = textView
+        a.accessoryView = scrollView
+        a.addButton(withTitle:"复制详情")
+        return a
+    }
     func alert(_ title: String, _ message: String) {
         presentWindow()
-        let a = NSAlert(); a.messageText = title; a.informativeText = message; a.addButton(withTitle:"好"); a.beginSheetModal(for:window)
+        let a = makeAlert(title, message)
+        a.beginSheetModal(for:window) { response in
+            if response == .alertSecondButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message,forType:.string)
+            }
+        }
     }
 
     func showHistory() {
@@ -888,7 +946,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTa
             c.addSubview(label(t.title,NSRect(x:61,y:14,width:c.bounds.width-200,height:23),size:14,weight:.medium))
             let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
             let names = ["compress":"压缩","extract":"解压","test":"完整性检查"]
-            c.addSubview(label("\(names[t.action] ?? t.action) · \(f.string(from:t.date)) · \(String(format:"%.2f",t.seconds)) 秒 · \(t.message)",NSRect(x:61,y:45,width:c.bounds.width-90,height:19),size:11,color:muted))
+            let summary = t.success ? t.message : historySummary(t.message)
+            c.addSubview(label("\(names[t.action] ?? t.action) · \(f.string(from:t.date)) · \(String(format:"%.2f",t.seconds)) 秒 · \(summary)",NSRect(x:61,y:45,width:c.bounds.width-90,height:19),size:11,color:muted))
             if t.success { let b = action("在 Finder 显示",x:c.bounds.width-144,y:14,w:126,in:c) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:t.output)]) }; b.autoresizingMask = [.minXMargin] }
         }
         let y = CGFloat(items.count)*96+20

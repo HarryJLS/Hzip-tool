@@ -813,10 +813,11 @@ struct ArchiveEntry {
 }
 struct CoreResult {
     let output: URL?; let entries: [ArchiveEntry]; let seconds: Double
-    let error: String?; let kind: String; let warnings: [String]
-    init(output: URL?, entries: [ArchiveEntry], seconds: Double, error: String?, kind: String, warnings: [String] = []) {
+    let error: String?; let kind: String; let warnings: [String]; let warningCount: Int
+    init(output: URL?, entries: [ArchiveEntry], seconds: Double, error: String?, kind: String, warnings: [String] = [], warningCount: Int? = nil) {
         self.output = output; self.entries = entries; self.seconds = seconds
         self.error = error; self.kind = kind; self.warnings = warnings
+        self.warningCount = warningCount ?? warnings.count
     }
 }
 
@@ -847,8 +848,25 @@ final class CoreRunner {
         tasks[id] = p
         let data = (try? JSONSerialization.data(withJSONObject: request)) ?? Data()
         input.fileHandleForWriting.write(data); try? input.fileHandleForWriting.close()
+        // Drain stderr concurrently to EOF so a noisy worker can never block on a full pipe.
+        let stderrGroup = DispatchGroup()
+        var stderrSample = Data()
+        stderrGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let errStream = errors.fileHandleForReading
+            let limit = 16 * 1024
+            while true {
+                let chunk = errStream.availableData
+                if chunk.isEmpty { break }
+                if stderrSample.count < limit {
+                    stderrSample.append(chunk.prefix(limit - stderrSample.count))
+                }
+            }
+            try? errStream.close()
+            stderrGroup.leave()
+        }
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var buffer = Data(), entries: [ArchiveEntry] = [], warnings: [String] = []
+            var buffer = Data(), entries: [ArchiveEntry] = [], warnings: [String] = [], warningCount = 0
             var result: [String:Any] = [:], failure: [String:Any] = [:]
             let stream = output.fileHandleForReading
             while true {
@@ -861,7 +879,9 @@ final class CoreRunner {
                     switch event["event"] as? String {
                     case "entry": if let e = event["entry"] as? [String:Any] { entries.append(ArchiveEntry(e)) }
                     case "warning":
-                        if let message = event["message"] as? String { warnings.append(message) }
+                        let count = max(1, (event["count"] as? NSNumber)?.intValue ?? 1)
+                        warningCount += count
+                        if let message = event["message"] as? String, warnings.count < 100 { warnings.append(message) }
                     case "progress":
                         let pct = (event["percent"] as? NSNumber)?.doubleValue ?? 0
                         let message = event["message"] as? String ?? "正在处理…"
@@ -872,12 +892,16 @@ final class CoreRunner {
                     }
                 }
             }
+            try? stream.close()
             p.waitUntilExit()
-            let error = failure["message"] as? String ?? (p.terminationStatus != 0 ? "任务未完成（\(p.terminationStatus)）" : nil)
+            stderrGroup.wait()
+            let stderrText = String(data: stderrSample, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallback = (stderrText?.isEmpty == false ? stderrText : nil) ?? "任务未完成（\(p.terminationStatus)）"
+            let error = failure["message"] as? String ?? (p.terminationStatus != 0 ? fallback : nil)
             let path = result["output"] as? String
             let response = CoreResult(output:path.map { URL(fileURLWithPath:$0) }, entries:entries,
                 seconds:result["seconds"] as? Double ?? 0, error:error,
-                kind:failure["kind"] as? String ?? "error", warnings:warnings)
+                kind:failure["kind"] as? String ?? "error", warnings:warnings, warningCount:warningCount)
             DispatchQueue.main.async { [weak self] in
                 self?.tasks.removeValue(forKey: id)
                 completion(response)

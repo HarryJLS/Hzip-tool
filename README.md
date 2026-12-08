@@ -4,7 +4,7 @@
 
 支持 **macOS 13 及以上**，提供 Apple Silicon 和 Intel 两种安装包。
 
-1.0.7 改进 ZIP 密码兼容性，修复大量文件 7Z 压缩进度中断、多任务浮窗和底部按钮布局问题。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+1.0.8 修复压缩途中文件被移除导致的 7Z 中断与超长报错弹窗撑爆屏幕、界面卡死的问题，并完善错误日志排空与可滚动详情展示。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 下载与安装
 
@@ -38,7 +38,7 @@
 
 ```sh
 cd ~/Downloads
-shasum -a 256 Hzip-tool-1.0.7-macOS-arm64.dmg
+shasum -a 256 Hzip-tool-1.0.8-macOS-arm64.dmg
 ```
 
 将输出与 `SHA256SUMS.txt` 中该文件的值比较。下载了全部四个安装包时，也可以运行 `shasum -a 256 -c SHA256SUMS.txt` 一次校验全部文件。
@@ -120,12 +120,12 @@ shasum -a 256 Hzip-tool-1.0.7-macOS-arm64.dmg
 维护者修改 `VERSION` 为新的三段版本号，提交并推送代码，然后推送对应的 `v` 标签。例如发布下一个版本：
 
 ```sh
-# 例如在 1.0.6 之后发布 1.0.7，先修改 VERSION 并提交本次版本改动
+# 例如在 1.0.7 之后发布 1.0.8，先修改 VERSION 并提交本次版本改动
 git add VERSION
-git commit -m "chore: release 1.0.7"
+git commit -m "chore: release 1.0.8"
 git push origin main
-git tag v1.0.7
-git push origin v1.0.7
+git tag v1.0.8
+git push origin v1.0.8
 ```
 
 标签触发流水线后，只有两个架构的全部测试与打包均通过，才会自动创建 GitHub Release，上传四个安装包和 `SHA256SUMS.txt`。正式 Release 文件不受 Actions 产物 30 天保留期影响，公开仓库的用户可直接下载，无需登录 GitHub。
@@ -153,7 +153,7 @@ open "build/Hzip-tool.app"
 ./scripts/package.sh
 ```
 
-安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.7-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
+安装包输出到 `build/releases/`，例如 `Hzip-tool-1.0.8-macOS-arm64.dmg`、同名 ZIP 及 `SHA256SUMS-arm64.txt`。打包过程验证 DMG 完整性、SHA-256，并解开 ZIP 检查应用签名和架构。
 
 完整验证命令：
 
@@ -168,7 +168,7 @@ build/update-test build/Hzip-tool.app
 ./scripts/verify-app.sh
 ```
 
-- `scripts/test_cli.py`：37 项真实文件测试，包括 Deflate / Zstandard 往返、分卷、中文密码、ZipCrypto / AES-256、大量文件进度流、时间戳、TAR / LZIP、预览、大文件进度、取消、符号链接、特殊文件跳过与不覆盖已有文件。
+- `scripts/test_cli.py`：39 项真实文件测试，包括 Deflate / Zstandard 往返、分卷、中文密码、ZipCrypto / AES-256、大量文件进度流、压缩途中消失文件跳过与不可读文件失败、时间戳、TAR / LZIP、预览、大文件进度、取消、符号链接、特殊文件跳过与不覆盖已有文件。
 - `FinderRequestTest.swift`：右键请求的中文、空格、特殊字符与换行文件名往返，拒绝无效请求，按单文件、多文件和压缩包显示菜单。
 - `UpdateTest.swift`：版本比较、架构选择、受信任下载地址、校验值、ZIP 路径与资源分支、真实应用签名、安装替换和失败回滚；`--self-test` 另覆盖更新检测、真实 ZIP 下载准备、空闲等待、设置开关、限频、HTTP / JSON 错误和取消。测试使用隔离 Release 响应与本机构建包，不向 GitHub 发布测试版本。
 - `--self-test`：AppKit 集成测试，覆盖设置链接的回退、权限弹窗的默认按钮、返回后检查、重试前权限撤销、引导的稍后设置与关闭提醒、设置迁移、压缩/解压独立设置、权限帮助开关、预览缓存清理，以及压缩、搜索、预览与解压。失败以明确错误和退出码结束，不触发 macOS 崩溃报告。

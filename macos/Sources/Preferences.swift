@@ -19,7 +19,8 @@ extension AppDelegate {
         guard window.attachedSheet == nil else { return }
         presentWindow()
         let alert = NSAlert(); alert.messageText = action == "compress" ? "压缩完成" : "解压完成"
-        alert.informativeText = name+"\n耗时 "+String(format:"%.2f",result.seconds)+" 秒"+(result.output.map { "\n\n"+$0.path } ?? "")
+        let warningLine = result.warningCount > 0 ? "\n跳过 \(result.warningCount) 项已移除或不支持的内容" : ""
+        alert.informativeText = name+"\n耗时 "+String(format:"%.2f",result.seconds)+" 秒"+warningLine+(result.output.map { "\n\n"+$0.path } ?? "")
         alert.addButton(withTitle:"完成")
         if result.output != nil { alert.addButton(withTitle:"在 Finder 中显示") }
         alert.showsSuppressionButton = true; alert.suppressionButton?.title = "不再弹出完成提示"

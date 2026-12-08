@@ -155,14 +155,49 @@ fn system_time(time: zip::DateTime) -> Option<SystemTime> {
     }
 }
 
+struct WarningThrottle {
+    emitted: usize,
+    suppressed: usize,
+}
+
+impl WarningThrottle {
+    fn new() -> Self {
+        Self {
+            emitted: 0,
+            suppressed: 0,
+        }
+    }
+    fn warn(&mut self, message: String) {
+        if self.emitted < MAX_WARNING_EVENTS {
+            emit(json!({"event":"warning", "message":message}));
+            self.emitted += 1;
+        } else {
+            self.suppressed += 1;
+        }
+    }
+    fn finish(&mut self) {
+        if self.suppressed > 0 {
+            let count = self.suppressed;
+            self.suppressed = 0;
+            emit(json!({
+                "event":"warning",
+                "count":count,
+                "message":format!("另有 {count} 项已移除或不支持的内容已跳过")
+            }));
+        }
+    }
+}
+
 fn walk_sources(
     r: &Request,
     paths: &[PathBuf],
     common: &Path,
     mut visit: impl FnMut(PathBuf, String, String, fs::Metadata, Option<PathBuf>) -> Result<()>,
 ) -> Result<Vec<String>> {
+    let roots: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let mut queue: Vec<PathBuf> = paths.to_vec();
     let mut skipped = Vec::new();
+    let mut warnings = WarningThrottle::new();
     while let Some(path) = queue.pop() {
         if CANCELLED.load(Ordering::Relaxed) {
             return Err("任务已取消".into());
@@ -187,33 +222,67 @@ fn walk_sources(
                 "不支持打包不安全的文件路径：{source_name}。请重命名该文件/文件夹，或添加排除规则。"
             ));
         }
-        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !roots.contains(path.as_path()) => {
+                warnings.warn(format!("已跳过压缩过程中移除的文件：{source_name}"));
+                skipped.push(source_name);
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         let symlink_target = if metadata.file_type().is_symlink() {
-            let target = fs::read_link(&path).map_err(|e| e.to_string())?;
+            let target = match fs::read_link(&path) {
+                Ok(target) => target,
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound && !roots.contains(path.as_path()) =>
+                {
+                    warnings.warn(format!("已跳过压缩过程中移除的符号链接：{source_name}"));
+                    skipped.push(source_name);
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             if target.to_str().is_none()
                 || target.to_string_lossy().contains(['\0', '\n', '\r'])
             {
-                let message = format!("已跳过无法安全写入归档的符号链接：{source_name}");
-                emit(json!({"event":"warning", "message":message}));
+                warnings.warn(format!("已跳过无法安全写入归档的符号链接：{source_name}"));
                 skipped.push(source_name);
                 continue;
             }
             Some(target)
         } else if !metadata.is_dir() && !metadata.is_file() {
-            let message = format!("已跳过特殊文件：{source_name}");
-            emit(json!({"event":"warning", "message":message}));
+            warnings.warn(format!("已跳过特殊文件：{source_name}"));
             skipped.push(source_name);
             continue;
         } else {
             if metadata.is_dir() {
-                for child in fs::read_dir(&path).map_err(|e| e.to_string())? {
-                    queue.push(child.map_err(|e| e.to_string())?.path());
+                match fs::read_dir(&path) {
+                    Ok(entries) => {
+                        for child in entries {
+                            match child {
+                                Ok(entry) => queue.push(entry.path()),
+                                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                                Err(e) => return Err(e.to_string()),
+                            }
+                        }
+                    }
+                    Err(e)
+                        if e.kind() == io::ErrorKind::NotFound
+                            && !roots.contains(path.as_path()) =>
+                    {
+                        warnings.warn(format!("已跳过压缩过程中移除的文件夹：{source_name}"));
+                        skipped.push(source_name);
+                        continue;
+                    }
+                    Err(e) => return Err(e.to_string()),
                 }
             }
             None
         };
         visit(path, source_name, archive_name, metadata, symlink_target)?;
     }
+    warnings.finish();
     Ok(skipped)
 }
 
@@ -237,13 +306,15 @@ pub fn collect(r: &Request, paths: &[PathBuf], common: &Path) -> Result<Vec<Item
     Ok(items)
 }
 
+pub type SourceValidation = (Vec<(String, String)>, Vec<String>);
+
 /// Preflight sources and return the archive-name mappings needed after the
 /// 7-Zip worker has created an archive from the original filesystem names.
 pub fn validate_sources(
     r: &Request,
     paths: &[PathBuf],
     common: &Path,
-) -> Result<(Vec<(String, String)>, Vec<String>)> {
+) -> Result<SourceValidation> {
     let mut renames = Vec::new();
     let skipped = walk_sources(r, paths, common, |_, source_name, archive_name, _, _| {
         if source_name != archive_name {
@@ -312,6 +383,8 @@ pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) ->
         .filter(|item| item.symlink_target.is_none() && item.metadata.is_file())
         .map(|item| item.metadata.len())
         .sum();
+    let roots: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut warnings = WarningThrottle::new();
     let mut completed = 0u64;
     let mut timer = Instant::now();
     let mut buffer = [0u8; 65536];
@@ -331,8 +404,17 @@ pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) ->
         } else if meta.is_dir() {
             writer.add_directory(name, opts).map_err(zip_error)?;
         } else {
+            let mut input = match fs::File::open(path) {
+                Ok(file) => file,
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound && !roots.contains(path.as_path()) =>
+                {
+                    warnings.warn(format!("已跳过压缩过程中移除的文件：{name}"));
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             writer.start_file(name, opts).map_err(zip_error)?;
-            let mut input = fs::File::open(path).map_err(|e| e.to_string())?;
             loop {
                 if CANCELLED.load(Ordering::Relaxed) {
                     return Err("任务已取消".into());
@@ -359,6 +441,7 @@ pub fn compress(r: &Request, paths: &[PathBuf], common: &Path, output: &Path) ->
             );
         }
     }
+    warnings.finish();
     let mut output = writer.finish().map_err(zip_error)?;
     output.flush().map_err(|e| e.to_string())?;
     output.get_ref().sync_all().map_err(|e| e.to_string())?;

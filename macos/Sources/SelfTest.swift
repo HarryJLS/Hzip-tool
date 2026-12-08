@@ -248,6 +248,16 @@ extension AppDelegate {
         requireSelfTest(FileAccess.isPermissionError(NSError(domain:NSCocoaErrorDomain,code:NSFileWriteVolumeReadOnlyError)))
         requireSelfTest(FileAccess.isReadOnlyError(NSError(domain:NSCocoaErrorDomain,code:NSFileWriteVolumeReadOnlyError)))
         requireSelfTest(FileAccess.isPermissionMessage("Operation not permitted (os error 1)"))
+        // Long multi-line errors must stay inside a bounded scrollable alert sheet
+        // so the OK button never moves off-screen or freezes AppKit layout.
+        let shortAlert = makeAlert("提示", "简短错误信息")
+        requireSelfTest(shortAlert.accessoryView == nil && shortAlert.buttons.count == 1)
+        let hugeError = (0..<2000).map { "WARNING: errno=2 : No such file or directory\ncode/project/file_\($0).md" }.joined(separator:"\n\n")
+        let longAlert = makeAlert("无法完成操作", hugeError)
+        longAlert.layout()
+        requireSelfTest(longAlert.accessoryView is NSScrollView && longAlert.buttons.count == 2)
+        requireSelfTest(longAlert.window.frame.height < 480)
+        requireSelfTest(historySummary(hugeError).count < 200)
         var stage = 0
         var separateCount = 0
         let archivePath = temp.appendingPathComponent("test.7z")

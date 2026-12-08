@@ -327,6 +327,71 @@ class ArchiveTests(unittest.TestCase):
             file = out/"files/中文 空格.txt" if is_tar else out/"test"
             self.assertEqual(file.read_bytes(),(self.source/"中文 空格.txt").read_bytes())
 
+    def test_7z_skips_many_vanished_files_without_sigpipe(self):
+        # Removing hundreds of files mid-compression causes 7zz to emit >64 KiB
+        # of `WARNING: errno=2` lines on stderr and exit with code 1. The worker
+        # must drain stderr completely (no SIGPIPE) and finish with warnings.
+        import shutil
+        (self.source / "000_big.bin").write_bytes(os.urandom(16 * 1024 * 1024))
+        transient = self.source / ("transient_workspace_" * 2)
+        transient.mkdir()
+        for i in range(900):
+            (transient / f"item_{i:04d}_with_long_name_for_stderr_volume.md").write_text("temp")
+        out = self.root / "vanished.7z"
+        r = dict(
+            action="compress",
+            paths=[str(self.source)],
+            destination=str(out),
+            format="7z",
+            level=5,
+            threads=2,
+            dictionary_mb=8,
+        )
+        p = subprocess.Popen(
+            [CORE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=ENV,
+        )
+        p.stdin.write(json.dumps(r))
+        p.stdin.close()
+        deadline = time.monotonic() + 5
+        while not list(self.root.glob(".fastzip-*/*.7z*")) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        shutil.rmtree(transient, ignore_errors=True)
+        stdout, stderr = p.communicate(timeout=45)
+        events = [json.loads(line) for line in stdout.splitlines()]
+        self.assertEqual(p.returncode, 0, (events, stderr))
+        self.assertEqual(events[-1]["event"], "result", events)
+        warnings = [e for e in events if e.get("event") == "warning"]
+        self.assertGreaterEqual(sum(e.get("count", 1) for e in warnings), 500, warnings)
+        self.assertLessEqual(len(warnings), 51, warnings)
+        self.assertTrue(out.is_file())
+        request(dict(action="test", paths=[str(out)], threads=2))
+
+    def test_7z_still_fails_on_unreadable_file(self):
+        secret = self.source / "secret.txt"
+        secret.write_text("no access")
+        secret.chmod(0)
+        try:
+            events = request(
+                dict(
+                    action="compress",
+                    paths=[str(self.source)],
+                    destination=str(self.root / "denied.7z"),
+                    format="7z",
+                    level=1,
+                    threads=1,
+                    dictionary_mb=4,
+                ),
+                success=False,
+            )
+            self.assertIn("Permission denied", events[-1]["message"])
+        finally:
+            secret.chmod(0o600)
+
     def test_cancel_cleans_staging(self):
         self.cancel_compression("7z")
 

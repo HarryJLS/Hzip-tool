@@ -4,6 +4,13 @@
 
 2026-11-24 复查与优化后的功能核对、算法来源和五类数据前后对比见 [REVIEW.md](REVIEW.md)。
 
+## 2026-12-08 压缩途中消失文件处理与超长报错弹窗防卡死修复
+
+- 7Z 压缩期间移除 900 个文件（触发 >64 KiB `7zz` stderr 警告）：完整排空 `stderr` 不再触发 `SIGPIPE`，压缩正常完成并通过 `7zz t` 完整性校验，警告事件经限流汇总准确回传跳过总数。
+- 7Z 压缩遇到不可读文件（`chmod 000`，`errno=13`）：仍返回 `Permission denied` 错误并中止，不静默忽略权限问题。
+- AppKit `--self-test` 覆盖 2,000 行超长报错弹窗布局：固定高度可滚动 `NSScrollView` +「复制详情」按钮，弹窗高度保持在 480 pt 以内，任务记录摘要长度受控。
+- `cargo test --locked` 5 项、`cargo clippy --all-targets -- -D warnings`、`python3 scripts/test_cli.py` 39 项、Finder 请求协议、更新器测试、AppKit 自测与 `scripts/package.sh` 全部通过。
+
 ## 2026-12-07 ZIP 兼容加密、7Z 进度与多任务浮窗修复
 
 - ZIP 密码压缩默认使用 ZipCrypto：Python `zipfile` 与 macOS 自带 `/usr/bin/unzip` 均可直接读取；AES-256 仍可通过 `zip_encryption` 请求参数选择，并用 7-Zip 确认归档内标记为 AES-256。

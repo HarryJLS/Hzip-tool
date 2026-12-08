@@ -14,6 +14,8 @@ use std::{
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 const MAX_LIST_ENTRIES: usize = 1_000_000;
+const MAX_STDERR_SAMPLE: usize = 16 * 1024;
+const MAX_WARNING_EVENTS: usize = 50;
 mod lzip;
 mod native_zip;
 extern "C" fn cancel(_: libc::c_int) {
@@ -76,11 +78,127 @@ fn engine() -> Result<PathBuf> {
     Err("找不到压缩引擎，请重新运行 scripts/build.sh".into())
 }
 
+#[derive(Default, Debug)]
+struct StderrReport {
+    sample: String,
+    truncated: bool,
+    missing_paths: Vec<String>,
+    missing_count: usize,
+    has_other_output: bool,
+    first_other_line: Option<String>,
+}
+
+fn process_stderr_line(line: &str, expect_missing_path: &mut bool, report: &mut StderrReport) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        if *expect_missing_path {
+            *expect_missing_path = false;
+            report.has_other_output = true;
+        }
+        return;
+    }
+    if *expect_missing_path {
+        *expect_missing_path = false;
+        report.missing_count += 1;
+        if report.missing_paths.len() < MAX_WARNING_EVENTS {
+            report.missing_paths.push(trimmed.to_string());
+        }
+        return;
+    }
+    if trimmed.starts_with("WARNING: errno=2") {
+        *expect_missing_path = true;
+    } else {
+        report.has_other_output = true;
+        if report.first_other_line.is_none() {
+            report.first_other_line = Some(trimmed.to_string());
+        }
+    }
+}
+
+/// Drain the child's entire stderr stream to EOF so 7-Zip never dies from
+/// SIGPIPE when warning volume exceeds a pipe buffer, while capping retained
+/// bytes in memory and classifying vanished-file warnings (`errno=2`).
+fn read_stderr(mut reader: impl Read) -> StderrReport {
+    let mut report = StderrReport::default();
+    let mut sample_bytes = Vec::new();
+    let mut line_bytes = Vec::new();
+    let mut line_overflowed = false;
+    let mut expect_missing_path = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let slice = &chunk[..n];
+                if sample_bytes.len() < MAX_STDERR_SAMPLE {
+                    let take = (MAX_STDERR_SAMPLE - sample_bytes.len()).min(slice.len());
+                    sample_bytes.extend_from_slice(&slice[..take]);
+                    if take < slice.len() {
+                        report.truncated = true;
+                    }
+                } else {
+                    report.truncated = true;
+                }
+                for &byte in slice {
+                    if byte == b'\n' {
+                        if line_overflowed {
+                            report.has_other_output = true;
+                            expect_missing_path = false;
+                            line_overflowed = false;
+                        } else {
+                            let line = String::from_utf8_lossy(&line_bytes);
+                            process_stderr_line(&line, &mut expect_missing_path, &mut report);
+                        }
+                        line_bytes.clear();
+                    } else if byte != b'\r' {
+                        if line_bytes.len() < 65536 {
+                            line_bytes.push(byte);
+                        } else {
+                            line_overflowed = true;
+                        }
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if line_overflowed {
+        report.has_other_output = true;
+    } else if !line_bytes.is_empty() {
+        let line = String::from_utf8_lossy(&line_bytes);
+        process_stderr_line(&line, &mut expect_missing_path, &mut report);
+    }
+    if expect_missing_path {
+        report.has_other_output = true;
+    }
+    report.sample = String::from_utf8_lossy(&sample_bytes).trim().into();
+    if report.truncated && !report.sample.is_empty() {
+        if let Some(other) = &report.first_other_line
+            && !report.sample.contains(other.as_str())
+        {
+            report.sample.push('\n');
+            report.sample.push_str(other);
+        }
+        report.sample.push_str("\n…（错误日志较长，已截断）");
+    }
+    report
+}
+
 // Read chunks rather than accumulating archive output or payload in RAM.
 fn run(
     args: &[String],
     cwd: Option<&Path>,
     password: &str,
+    on_line: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    run_engine(args, cwd, password, false, on_line)
+}
+
+fn run_engine(
+    args: &[String],
+    cwd: Option<&Path>,
+    password: &str,
+    allow_missing_warnings: bool,
     mut on_line: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     let mut cmd = Command::new(engine()?);
@@ -101,11 +219,7 @@ fn run(
         }
     }
     let stderr = child.stderr.take().unwrap();
-    let errors = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.take(64 * 1024).read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
+    let errors = std::thread::spawn(move || read_stderr(stderr));
     let progress_stream = args.iter().any(|arg| arg == "-bsp1");
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut pending = Vec::new();
@@ -156,7 +270,7 @@ fn run(
         let _ = child.kill();
     }
     let status = child.wait().map_err(|e| e.to_string())?;
-    let errors = errors.join().unwrap_or_default();
+    let report = errors.join().unwrap_or_default();
     if CANCELLED.load(Ordering::Relaxed) {
         return Err("任务已取消".into());
     }
@@ -164,16 +278,37 @@ fn run(
         return Err(e);
     }
     if !status.success() {
-        if errors.contains("password")
-            || errors.contains("encrypted")
-            || errors.contains("Headers Error")
+        if report.sample.contains("password")
+            || report.sample.contains("encrypted")
+            || report.sample.contains("Headers Error")
         {
             return Err("PASSWORD:密码错误，或压缩包需要密码".into());
         }
-        return Err(if errors.trim().is_empty() {
+        // 7-Zip exit code 1 denotes non-fatal warnings. When compressing a live
+        // directory tree, transient or deleted files can vanish between scan
+        // and read (`errno=2`) while the resulting archive remains valid.
+        if allow_missing_warnings
+            && status.code() == Some(1)
+            && report.missing_count > 0
+            && !report.has_other_output
+        {
+            for path in &report.missing_paths {
+                emit(json!({"event":"warning", "message":format!("已跳过压缩过程中移除的文件：{path}")}));
+            }
+            if report.missing_count > report.missing_paths.len() {
+                let remaining = report.missing_count - report.missing_paths.len();
+                emit(json!({
+                    "event":"warning",
+                    "count":remaining,
+                    "message":format!("另有 {remaining} 项压缩过程中已移除的文件已跳过")
+                }));
+            }
+            return Ok(());
+        }
+        return Err(if report.sample.is_empty() {
             format!("压缩引擎返回错误：{status}")
         } else {
-            errors.trim().into()
+            report.sample
         });
     }
     Ok(())
@@ -575,7 +710,7 @@ fn compress(r: &Request) -> Result<PathBuf> {
         // 7-Zip initially stores the original filesystem names, then renames
         // any path that needs escaping before the finished archive is
         // published. This also runs after a manual split is deferred.
-        run(&args, Some(&common), &r.password, |line| {
+        run_engine(&args, Some(&common), &r.password, true, |line| {
             progress(line, &mut last, &mut timer);
             Ok(())
         })?;
@@ -890,5 +1025,35 @@ mod tests {
         assert!(!safe_link_target("folder/link", "../../outside"));
         assert!(!safe_link_target("link", "/tmp/outside"));
         assert!(!safe_link_target("link", ""));
+    }
+    #[test]
+    fn stderr_reader_drains_large_missing_file_warnings() {
+        let mut raw = String::new();
+        for i in 0..400 {
+            raw.push_str(&format!(
+                "\nWARNING: errno=2 : No such file or directory\ncode/project/very/long/subpath/file_{i:04}.md\n\n"
+            ));
+        }
+        assert!(raw.len() > MAX_STDERR_SAMPLE);
+        let report = read_stderr(io::Cursor::new(raw.as_bytes()));
+        assert!(report.truncated);
+        assert!(!report.has_other_output);
+        assert_eq!(report.missing_count, 400);
+        assert_eq!(report.missing_paths.len(), MAX_WARNING_EVENTS);
+        assert!(report.sample.contains("已截断"));
+    }
+    #[test]
+    fn stderr_reader_detects_non_missing_errors_past_sample_limit() {
+        let mut raw = String::new();
+        for i in 0..300 {
+            raw.push_str(&format!(
+                "\nWARNING: errno=2 : No such file or directory\ncode/project/subpath/file_{i:04}.md\n\n"
+            ));
+        }
+        raw.push_str("\nWARNING: errno=13 : Permission denied\ncode/project/secret.txt\n\n");
+        let report = read_stderr(io::Cursor::new(raw.as_bytes()));
+        assert!(report.truncated);
+        assert!(report.has_other_output);
+        assert_eq!(report.missing_count, 300);
     }
 }
